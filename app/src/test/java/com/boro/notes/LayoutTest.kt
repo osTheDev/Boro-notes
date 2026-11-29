@@ -442,6 +442,19 @@ class CoverJournalLayoutTest {
         rule.onNodeWithTag(com.boro.notes.ui.TAG_OPEN_BOOK).assertExists()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_PAGE_TITLE).assertExists()
 
+        // Pages can be added on the cover screen too, even a second one today.
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAGE_TITLE).performTextReplacement("Morning")
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_PAGE).performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { journals.pages.value.count { it.deletedAt == null } == 2 }
+        rule.onNodeWithTag("journal-pages").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_LIST_NEW_PAGE).assertIsDisplayed()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_TODAY_PAGE).assertIsDisplayed()
+        rule.onNodeWithTag("journal-back").performClick()
+        rule.waitForIdle()
+
         // Insert drawing opens the paint overlay; the drawing goes into the page on Insert.
         rule.onNodeWithTag("insert-drawing").performScrollTo().performClick()
         rule.waitForIdle()

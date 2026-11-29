@@ -1,5 +1,6 @@
 package com.boro.notes.ui
 
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -566,6 +567,7 @@ private fun RichArea(
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         onTextLayout = { layout = it },
         readOnly = editor.readOnly,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = modifier
             .fillMaxWidth()
             .bringIntoViewRequester(bringIntoView)
@@ -619,7 +621,7 @@ private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
                 textDecoration = if (block.checked) TextDecoration.LineThrough else null,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = {
                 // Enter adds the next checklist item.
                 editor.insert(CheckBlock(NoteDoc.newId()), keyboard = true)
@@ -663,6 +665,7 @@ private fun TableBlockView(editor: DocEditor, block: TableBlock, wide: Boolean) 
                                 fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             // Padding inside the field, so a tap anywhere in the cell lands in it.
                             decorationBox = { inner -> Box(Modifier.fillMaxSize().padding(8.dp)) { inner() } },
                             modifier = Modifier

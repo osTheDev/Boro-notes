@@ -1,5 +1,7 @@
 package com.boro.notes.ui
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -132,6 +134,7 @@ private fun Caption(editor: DocEditor, id: String, value: String, onChange: (Str
         cursorBrush = SolidColor(cs.primary),
         singleLine = true,
         readOnly = editor.readOnly,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         decorationBox = { inner ->
             Box(contentAlignment = Alignment.Center) {
                 if (value.isEmpty() && !editor.readOnly) Text("Add a caption", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant.copy(alpha = 0.6f))

@@ -1,5 +1,7 @@
 package com.boro.notes.ui
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -145,6 +147,8 @@ const val TAG_TODAY_PAGE = "todayPage"
 const val TAG_COVER_TITLE = "coverTitle"
 const val TAG_COVER_SAVE = "coverSave"
 const val TAG_BOOK_VIEW = "bookView"
+const val TAG_NEW_PAGE = "page-new"
+const val TAG_LIST_NEW_PAGE = "page-list-new"
 const val TAG_CONTENTS = "spreadContents"
 const val TAG_BOOK_PAPER = "bookPaper"
 const val TAG_SPREAD_TOOLBAR = "spreadToolbar"
@@ -324,6 +328,7 @@ private fun CoverEditor(
                     onValueChange = { onChange(draft.copy(title = it)) },
                     label = { Text("Title") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     modifier = Modifier.fillMaxWidth().testTag(TAG_COVER_TITLE),
                 )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -506,6 +511,7 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
                     book, pages, page?.id,
                     onOpen = vm::openPage,
                     onToday = vm::newPageToday,
+                    onNew = vm::newPage,
                     onBack = onBack,
                     modifier = Modifier.width(300.dp).fillMaxHeight(),
                 )
@@ -521,6 +527,7 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
                 book, pages, page?.id,
                 onOpen = { vm.openPage(it); listOpen = false },
                 onToday = { vm.newPageToday(); listOpen = false },
+                onNew = { vm.newPage(); listOpen = false },
                 onBack = { if (listOpen && page != null) listOpen = false else onBack() },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -534,6 +541,9 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
                     }
                 },
                 extra = {
+                    IconButton(onClick = vm::newPage, modifier = Modifier.testTag(TAG_NEW_PAGE)) {
+                        Icon(Icons.Filled.Add, "New page")
+                    }
                     TextButton(onClick = { listOpen = true }, modifier = Modifier.testTag("journal-pages")) { Text("Pages") }
                 },
             )
@@ -816,6 +826,7 @@ private fun SpreadPage(
                             placeholder = { Text("Title") },
                             textStyle = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
                                 unfocusedContainerColor = Color.Transparent,
@@ -884,6 +895,7 @@ private fun ChapterDialog(edit: ChapterEdit, onSave: (String) -> Unit, onRemove:
                 value = name,
                 onValueChange = { name = it },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 placeholder = { Text("Chapter name") },
                 modifier = Modifier.fillMaxWidth().testTag(TAG_CHAPTER_NAME),
             )
@@ -1016,6 +1028,8 @@ private fun PageList(
     onToday: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier,
+    /** Adds a fresh page even when today already has one; null hides the button. */
+    onNew: (() -> Unit)? = null,
     /** Drawn as a cream paper page (the left page of the book view). */
     paper: Boolean = false,
 ) {
@@ -1029,9 +1043,9 @@ private fun PageList(
                 onSurfaceVariant = ink.copy(alpha = 0.6f), outlineVariant = ink.copy(alpha = 0.2f),
                 secondaryContainer = cloth.copy(alpha = 0.16f), onSecondaryContainer = ink,
             ),
-        ) { PageListContent(book, pages, selectedId, onOpen, onToday, onBack, modifier, cloth, insets = false) }
+        ) { PageListContent(book, pages, selectedId, onOpen, onToday, onNew, onBack, modifier, cloth, insets = false) }
     } else {
-        PageListContent(book, pages, selectedId, onOpen, onToday, onBack, modifier, cloth, insets = true)
+        PageListContent(book, pages, selectedId, onOpen, onToday, onNew, onBack, modifier, cloth, insets = true)
     }
 }
 
@@ -1042,6 +1056,7 @@ private fun PageListContent(
     selectedId: Long?,
     onOpen: (Long) -> Unit,
     onToday: () -> Unit,
+    onNew: (() -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier,
     cloth: Color,
@@ -1072,13 +1087,22 @@ private fun PageListContent(
                 Text(if (pages.size == 1) "1 page" else "${pages.size} pages", style = MaterialTheme.typography.labelMedium, color = headInk.copy(alpha = 0.7f))
             }
         }
-        FilledTonalButton(
-            onClick = onToday,
-            modifier = Modifier.fillMaxWidth().padding(12.dp).testTag(TAG_TODAY_PAGE),
-        ) {
-            Icon(Icons.Filled.Today, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Today's page")
+        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = onToday,
+                modifier = Modifier.weight(1f).testTag(TAG_TODAY_PAGE),
+            ) {
+                Icon(Icons.Filled.Today, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Today's page")
+            }
+            if (onNew != null) {
+                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).testTag(TAG_LIST_NEW_PAGE)) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("New page")
+                }
+            }
         }
         LazyColumn(Modifier.weight(1f)) {
             items(pages, key = { it.id }) { p ->
@@ -1208,6 +1232,7 @@ private fun PageEditor(
                         placeholder = { Text("Title") },
                         textStyle = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
