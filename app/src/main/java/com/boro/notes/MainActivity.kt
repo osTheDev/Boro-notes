@@ -22,6 +22,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as BoroApp
+        if (app.databaseTooNew) {
+            // Leave the newer data untouched; installing the newest build reads it again.
+            setContent { BoroTheme(app.look.settings.value) { com.boro.notes.ui.UpdateNeededScreen() } }
+            return
+        }
         setContent {
             val look by app.look.settings.collectAsStateWithLifecycle()
             BoroTheme(look) {

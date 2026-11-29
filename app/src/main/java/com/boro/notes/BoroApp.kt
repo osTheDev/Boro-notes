@@ -19,6 +19,12 @@ import com.boro.notes.ui.theme.LookPrefs
 class BoroApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * The database on the phone is newer than this build understands (a newer test build was
+     * installed before this one). The app then shows an "update" screen and never opens it.
+     */
+    val databaseTooNew: Boolean by lazy { NoteDatabase.storedVersion(this) > com.boro.notes.data.DB_VERSION }
+
     private val database by lazy { NoteDatabase.create(this) }
     val repository: NoteRepository by lazy { RoomNoteRepository(database.noteDao()) }
     val designs: DesignRepository by lazy { RoomDesignRepository(database.designDao()) }
@@ -30,6 +36,7 @@ class BoroApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (databaseTooNew) return
         // Empty anything that has been in the Trash for over a week.
         appScope.launch {
             val before = System.currentTimeMillis() - com.boro.notes.ui.TRASH_DAYS * 24L * 60 * 60 * 1000
