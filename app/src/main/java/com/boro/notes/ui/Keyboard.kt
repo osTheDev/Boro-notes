@@ -63,6 +63,13 @@ fun Modifier.liftAboveKeyboard(gap: Dp = 12.dp, maxLift: Dp = 200.dp): Modifier 
         .onFocusChanged { focused = it.hasFocus }
 }
 
+/**
+ * True while the keyboard takes up space on screen. Reads its height rather than `isImeVisible`,
+ * which reports true before any insets arrive (e.g. in layout tests).
+ */
+@Composable
+internal fun keyboardUp(): Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
 /** The keyboard's height right now, in px; read inside a snapshotFlow to follow it. */
 @Composable
 internal fun rememberKeyboardHeight(): () -> Int {

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -836,7 +835,7 @@ private fun PhotoViewer(
                     Modifier.padding(horizontal = 16.dp).testTag("photo-caption"),
                 )
                 // The tools step aside while typing a caption.
-                if (!WindowInsets.isImeVisible) {
+                if (!keyboardUp()) {
                 FlowRow(
                     Modifier.fillMaxWidth().padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

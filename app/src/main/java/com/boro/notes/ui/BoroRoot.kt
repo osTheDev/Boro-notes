@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBars
@@ -198,7 +197,7 @@ fun BoroRoot(
             }
         } else {
             // The bottom bar steps aside while typing, so the field gets the space right above the keys.
-            val typing = WindowInsets.isImeVisible
+            val typing = keyboardUp()
             // Full-screen editors hide the bar so the note or canvas gets the whole cover screen.
             val showBar = when (section) {
                 Section.NOTES -> !noteOpen
