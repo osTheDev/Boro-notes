@@ -101,16 +101,26 @@ class BackspaceTest {
         val line = t.lastIndexOf('\n') + 1
         val gap = (line until t.length).firstOrNull { Character.isWhitespace(t[it]) || Character.isSpaceChar(t[it]) }
         val dump = t.map { "%04x".format(it.code) }
-        return (gap ?: error("no list prefix in '$t' $dump")) + 1
+        return (gap ?: error("no list prefix in '$t' $dump / '${s.annotatedString.text}'")) + 1
+    }
+
+    /** Builds the list the way the toolbar does: type lines, then tap Bullets or Numbers on the last. */
+    private fun listState(lines: List<String>, numbered: Boolean) = RichTextState().apply {
+        setText(lines.joinToString("\n"))
+        selection = TextRange(annotatedString.text.length)
+        if (numbered) toggleOrderedList() else toggleUnorderedList()
     }
 
     @Test
     fun backspaceAtStartOfBulletRemovesBullet() {
-        for (html in listOf("<ul><li>abc</li></ul>", "<ul><li></li></ul>", "<p>top</p><ul><li>abc</li></ul>", "<ol><li>abc</li></ol>")) {
-            val s = RichTextState().apply { setHtml(html) }
+        val cases = listOf(listOf("abc") to false, listOf("") to false, listOf("top", "abc") to false, listOf("abc") to true)
+        for ((lines, numbered) in cases) {
+            val s = listState(lines, numbered)
+            val before = "${s.annotatedString.text}|${s.fieldText()}|ul=${s.isUnorderedList} ol=${s.isOrderedList}"
             s.selection = TextRange(startOfLastItem(s))
             s.imeBackspace()
-            assertFalse("$html -> '${s.fieldText()}' ${s.toHtml()}", s.isUnorderedList || s.isOrderedList)
+            assertFalse("$lines numbered=$numbered: $before -> '${s.fieldText()}' ${s.toHtml()}", s.isUnorderedList || s.isOrderedList)
+            assertTrue(s.annotatedString.text.contains(lines.last()))
         }
     }
 }
