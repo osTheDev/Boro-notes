@@ -34,6 +34,12 @@ enum class DarkMode(val label: String) { AUTO("Auto"), LIGHT("Light"), DARK("Dar
 /** Sashiko patterns for the home screen background. */
 enum class HomePattern(val label: String) { NONE("None"), JUJI("Crosses"), SEIGAIHA("Waves"), STITCH("Running stitch"), DOTS("Dots") }
 
+/** The stitched edge around a home tile. */
+enum class TileStitch(val label: String) { RUNNING("Running"), DOUBLE("Double"), SOLID("Solid"), NONE("None") }
+
+/** How round the home tiles' corners are. */
+enum class TileCorners(val label: String, val radius: Int) { ROUND("Round", 24), SOFT("Soft", 14), SQUARE("Square", 4) }
+
 /** Everything the person has customised about the look of the app. */
 data class LookSettings(
     val theme: ThemePreset = ThemePreset.INDIGO,
@@ -41,6 +47,11 @@ data class LookSettings(
     val pattern: HomePattern = HomePattern.JUJI,
     /** Home tile colour per section name, as an index into the tile palette. */
     val tileColors: Map<String, Int> = emptyMap(),
+    /** Sashiko texture stitched over each home tile; missing means plain. */
+    val tileTextures: Map<String, HomePattern> = emptyMap(),
+    /** Edge stitch per home tile; missing means running stitch. */
+    val tileStitches: Map<String, TileStitch> = emptyMap(),
+    val tileCorners: TileCorners = TileCorners.ROUND,
 )
 
 /** Saves [LookSettings] on the phone. */
@@ -56,6 +67,9 @@ class LookPrefs(context: Context) {
             .putString("mode", s.mode.name)
             .putString("pattern", s.pattern.name)
             .putString("tiles", s.tileColors.entries.joinToString(",") { "${it.key}:${it.value}" })
+            .putString("tileTex", s.tileTextures.entries.joinToString(",") { "${it.key}:${it.value.name}" })
+            .putString("tileStitch", s.tileStitches.entries.joinToString(",") { "${it.key}:${it.value.name}" })
+            .putString("tileCorners", s.tileCorners.name)
             .apply()
     }
 
@@ -63,11 +77,19 @@ class LookPrefs(context: Context) {
         theme = enumOr(prefs.getString("theme", null), ThemePreset.INDIGO),
         mode = enumOr(prefs.getString("mode", null), DarkMode.AUTO),
         pattern = enumOr(prefs.getString("pattern", null), HomePattern.JUJI),
-        tileColors = prefs.getString("tiles", "").orEmpty().split(',').mapNotNull { part ->
-            val (k, v) = part.split(':').takeIf { it.size == 2 } ?: return@mapNotNull null
-            v.toIntOrNull()?.let { k to it }
-        }.toMap(),
+        tileColors = pairs("tiles").mapNotNull { (k, v) -> v.toIntOrNull()?.let { k to it } }.toMap(),
+        tileTextures = pairs("tileTex").mapNotNull { (k, v) -> enumOrNull<HomePattern>(v)?.let { k to it } }.toMap(),
+        tileStitches = pairs("tileStitch").mapNotNull { (k, v) -> enumOrNull<TileStitch>(v)?.let { k to it } }.toMap(),
+        tileCorners = enumOr(prefs.getString("tileCorners", null), TileCorners.ROUND),
     )
+
+    /** Reads a saved "KEY:value,KEY:value" list. */
+    private fun pairs(key: String): List<Pair<String, String>> =
+        prefs.getString(key, "").orEmpty().split(',').mapNotNull { part ->
+            part.split(':').takeIf { it.size == 2 }?.let { it[0] to it[1] }
+        }
+
+    private inline fun <reified E : Enum<E>> enumOrNull(name: String): E? = enumValues<E>().firstOrNull { it.name == name }
 
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
         name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default

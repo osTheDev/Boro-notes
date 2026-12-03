@@ -331,22 +331,7 @@ private fun CoverEditor(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag(TAG_COVER_TITLE),
                 )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PUNCH_COLORS.indices.forEach { i ->
-                        val selected = draft.color == i
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .popIn(i)
-                                .clip(CircleShape)
-                                .background(coverColor(i))
-                                .border(if (selected) 3.dp else 0.dp, if (selected) cs.onSurface else Color.Transparent, CircleShape)
-                                .clickable { onChange(draft.copy(color = i)) }
-                                .testTag("cover-colour-$i"),
-                            contentAlignment = Alignment.Center,
-                        ) { if (selected) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
-                    }
-                }
+                SwatchPicker(selected = draft.color, onPick = { onChange(draft.copy(color = it)) }, tagPrefix = "cover-colour", swatch = 32.dp)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     COVER_PATTERNS.forEachIndexed { i, p ->
                         val selected = draft.pattern == i

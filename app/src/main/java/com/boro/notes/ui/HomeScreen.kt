@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CopyAll
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -44,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +78,8 @@ import com.boro.notes.ui.theme.DarkMode
 import com.boro.notes.ui.theme.HomePattern
 import com.boro.notes.ui.theme.LookSettings
 import com.boro.notes.ui.theme.ThemePreset
+import com.boro.notes.ui.theme.TileCorners
+import com.boro.notes.ui.theme.TileStitch
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -166,7 +171,7 @@ fun HomeScreen(
                         Tile(
                             tile,
                             subtitle = subtitleFor(tile, stats),
-                            color = PUNCH_COLORS[(look.tileColors[tile.key] ?: tile.defaultColor).mod(PUNCH_COLORS.size)],
+                            look = look,
                             onClick = { tile.section?.let(onOpen) },
                             height = tileHeight,
                             // Tiles rise in one after another; a short last row stretches to fill it.
@@ -206,20 +211,38 @@ private fun subtitleFor(tile: HomeTile, s: HomeStats): String = when (tile.key) 
     else -> "Coming soon"
 }
 
-/** A coloured tile with a running-stitch border, like a sashiko patch. */
+private fun tileColor(look: LookSettings, tile: HomeTile) =
+    PUNCH_COLORS[(look.tileColors[tile.key] ?: tile.defaultColor).mod(PUNCH_COLORS.size)]
+
+/**
+ * A tile's patch: its dye, an optional sashiko texture and its stitched edge, inside its corner
+ * shape. Drawn the same on Home and in the customise sheet's previews ([scale] shrinks it).
+ */
+private fun Modifier.tilePatch(look: LookSettings, tile: HomeTile, scale: Float = 1f): Modifier {
+    val radius = (look.tileCorners.radius * scale).dp
+    val texture = look.tileTextures[tile.key] ?: HomePattern.NONE
+    val stitch = look.tileStitches[tile.key] ?: TileStitch.RUNNING
+    return clip(RoundedCornerShape(radius))
+        .background(tileColor(look, tile))
+        .drawBehind {
+            if (texture != HomePattern.NONE) drawHomePattern(texture, Color.White.copy(alpha = 0.13f), 30.dp.toPx() * scale)
+        }
+        .stitchedBorder(stitch, Color.White.copy(alpha = 0.6f), inset = 7.dp * scale, radius = (radius - 6.dp * scale).coerceAtLeast(0.dp), scale)
+}
+
+/** A coloured tile with a stitched border, like a sashiko patch. */
 @Composable
-private fun Tile(tile: HomeTile, subtitle: String, color: Color, onClick: () -> Unit, height: Dp, modifier: Modifier) {
+private fun Tile(tile: HomeTile, subtitle: String, look: LookSettings, onClick: () -> Unit, height: Dp, modifier: Modifier) {
     val soon = tile.section == null
     val big = height >= 200.dp
     val source = remember { MutableInteractionSource() }
+    val color = tileColor(look, tile)
     Box(
         modifier
             .height(height)
             .bounce(source)
             .alpha(if (soon) 0.55f else 1f)
-            .clip(RoundedCornerShape(24.dp))
-            .background(color)
-            .stitchedBorder(Color.White.copy(alpha = 0.6f), inset = 7.dp, radius = 18.dp)
+            .tilePatch(look, tile)
             .clickable(interactionSource = source, indication = LocalIndication.current, enabled = !soon, onClick = onClick)
             .padding(18.dp)
             .testTag("tile-${tile.key.lowercase()}"),
@@ -244,16 +267,24 @@ private fun Tile(tile: HomeTile, subtitle: String, color: Color, onClick: () -> 
     }
 }
 
-
-private fun Modifier.stitchedBorder(color: Color, inset: Dp, radius: Dp) = drawBehind {
-    val i = inset.toPx()
-    drawRoundRect(
+private fun Modifier.stitchedBorder(stitch: TileStitch, color: Color, inset: Dp, radius: Dp, scale: Float = 1f) = drawBehind {
+    if (stitch == TileStitch.NONE) return@drawBehind
+    val width = 1.6.dp.toPx() * scale.coerceAtLeast(0.6f)
+    val dash = PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx() * scale, 6.dp.toPx() * scale))
+    fun ring(i: Float, r: Float) = drawRoundRect(
         color = color,
         topLeft = Offset(i, i),
         size = Size(size.width - 2 * i, size.height - 2 * i),
-        cornerRadius = CornerRadius(radius.toPx()),
-        style = Stroke(width = 1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx(), 6.dp.toPx()))),
+        cornerRadius = CornerRadius(r.coerceAtLeast(0f)),
+        style = Stroke(width = width, pathEffect = if (stitch == TileStitch.SOLID) null else dash),
     )
+    val i = inset.toPx()
+    val r = radius.toPx()
+    ring(i, r)
+    if (stitch == TileStitch.DOUBLE) {
+        val gap = 5.dp.toPx() * scale
+        ring(i + gap, r - gap)
+    }
 }
 
 /** Draws a repeating sashiko pattern over the whole area, one motif per [cell]. */
@@ -393,29 +424,132 @@ private fun CustomizeSheet(look: LookSettings, onChange: (LookSettings) -> Unit)
         }
 
         HorizontalDivider()
-        SheetLabel("Tile colours")
-        TILES.forEach { tile ->
-            val current = look.tileColors[tile.key] ?: tile.defaultColor
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(tile.icon, null, tint = PUNCH_COLORS[current.mod(PUNCH_COLORS.size)])
-                Spacer(Modifier.width(8.dp))
-                Text(tile.label, modifier = Modifier.width(72.dp), style = MaterialTheme.typography.bodyMedium)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PUNCH_COLORS.forEachIndexed { i, c ->
-                        Box(
-                            Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(if (i == current) 3.dp else 0.dp, cs.onSurface, CircleShape)
-                                .clickable { onChange(look.copy(tileColors = look.tileColors + (tile.key to i))) }
-                                .testTag("tilecolor-${tile.key.lowercase()}-$i"),
-                            contentAlignment = Alignment.Center,
-                        ) { if (i == current) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
-                    }
-                }
+        TilesSection(look, onChange)
+    }
+}
+
+/**
+ * Tile customisation: tap a tile preview to pick it, then set its dye, texture and edge stitch.
+ * Corners apply to every tile.
+ */
+@Composable
+private fun TilesSection(look: LookSettings, onChange: (LookSettings) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var picked by remember { mutableStateOf(TILES.first().key) }
+    val tile = TILES.first { it.key == picked }
+    val texture = look.tileTextures[tile.key] ?: HomePattern.NONE
+    val stitch = look.tileStitches[tile.key] ?: TileStitch.RUNNING
+
+    SheetLabel("Tiles")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TILES.forEach { t ->
+            val on = t.key == picked
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .size(64.dp)
+                        .border(if (on) 3.dp else 0.dp, if (on) cs.onSurface else Color.Transparent, RoundedCornerShape((look.tileCorners.radius * 0.5f + 3).dp))
+                        .padding(4.dp)
+                        .tilePatch(look, t, scale = 0.5f)
+                        .clickable { picked = t.key }
+                        .testTag("tilepick-${t.key.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(t.icon, null, tint = Color.White, modifier = Modifier.size(24.dp)) }
+                Text(t.label, style = MaterialTheme.typography.labelSmall, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
+    }
+
+    SheetLabel("${tile.label} colour")
+    SwatchPicker(
+        selected = look.tileColors[tile.key] ?: tile.defaultColor,
+        onPick = { onChange(look.copy(tileColors = look.tileColors + (tile.key to it))) },
+        tagPrefix = "tilecolor-${tile.key.lowercase()}",
+        swatch = 30.dp,
+    )
+
+    SheetLabel("${tile.label} texture")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        HomePattern.entries.forEach { p ->
+            val on = texture == p
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Canvas(
+                    Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tileColor(look, tile))
+                        .border(if (on) 3.dp else 0.dp, if (on) cs.onSurface else Color.Transparent, RoundedCornerShape(10.dp))
+                        .clickable { onChange(look.copy(tileTextures = look.tileTextures + (tile.key to p))) }
+                        .testTag("tiletex-${p.name.lowercase()}")
+                ) { drawHomePattern(p, Color.White.copy(alpha = 0.45f), 16.dp.toPx()) }
+                Text(p.label, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+
+    SheetLabel("${tile.label} edge stitch")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TileStitch.entries.forEach { st ->
+            val on = stitch == st
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tileColor(look, tile))
+                        .stitchedBorder(st, Color.White.copy(alpha = 0.8f), inset = 6.dp, radius = 6.dp, scale = 0.7f)
+                        .border(if (on) 3.dp else 0.dp, if (on) cs.onSurface else Color.Transparent, RoundedCornerShape(10.dp))
+                        .clickable { onChange(look.copy(tileStitches = look.tileStitches + (tile.key to st))) }
+                        .testTag("tilestitch-${st.name.lowercase()}"),
+                )
+                Text(st.label, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+
+    TextButton(
+        onClick = {
+            onChange(
+                look.copy(
+                    tileTextures = TILES.associate { it.key to texture },
+                    tileStitches = TILES.associate { it.key to stitch },
+                )
+            )
+        },
+        modifier = Modifier.testTag("tile-style-all"),
+    ) {
+        Icon(Icons.Filled.CopyAll, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Use this texture and stitch on every tile")
+    }
+
+    SheetLabel("Corners (all tiles)")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TileCorners.entries.forEach { c ->
+            FilterChip(
+                selected = look.tileCorners == c,
+                onClick = { onChange(look.copy(tileCorners = c)) },
+                label = { Text(c.label) },
+                leadingIcon = {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape((c.radius / 3f).dp))
+                            .background(tileColor(look, tile))
+                    )
+                },
+                modifier = Modifier.testTag("tilecorners-${c.name.lowercase()}"),
+            )
+        }
+    }
+
+    TextButton(
+        onClick = { onChange(look.copy(tileColors = emptyMap(), tileTextures = emptyMap(), tileStitches = emptyMap(), tileCorners = TileCorners.ROUND)) },
+        modifier = Modifier.testTag("tile-reset"),
+    ) {
+        Icon(Icons.Filled.RestartAlt, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Reset tiles")
     }
 }
 
