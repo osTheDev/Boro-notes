@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -183,7 +184,8 @@ fun HomeScreen(
         }
     }
     if (customizing) {
-        ModalBottomSheet(onDismissRequest = { customizing = false }) {
+        // Opens fully: the sheet is long, and a half-open sheet leaves the tile tools off screen.
+        ModalBottomSheet(onDismissRequest = { customizing = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             CustomizeSheet(look, onLookChange)
         }
     }
