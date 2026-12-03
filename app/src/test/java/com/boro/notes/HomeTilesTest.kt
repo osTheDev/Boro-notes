@@ -4,7 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -26,6 +29,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
+/** Taps through semantics: the sheet sits in its own window, where Robolectric touch offsets can miss. */
+private fun SemanticsNodeInteraction.tap() = performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+
 /** Home tile customisation on the cover screen: deep dyes, texture, edge stitch and corners. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "w360dp-h780dp")
@@ -39,11 +45,12 @@ class HomeTilesTest {
 
         rule.onNodeWithTag(TAG_HOME_CUSTOMIZE).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("tilepick-tasks").performScrollTo().performClick()
-        rule.onNodeWithTag("tilecolor-tasks-10").performScrollTo().performClick() // Kuro, a deep dye
-        rule.onNodeWithTag("tiletex-juji").performScrollTo().performClick()
-        rule.onNodeWithTag("tilestitch-double").performScrollTo().performClick()
-        rule.onNodeWithTag("tilecorners-square").performScrollTo().performClick()
+        rule.onNodeWithTag("tilepick-tasks").tap()
+        rule.waitForIdle()
+        rule.onNodeWithTag("tilecolor-tasks-10").tap() // Kuro, a deep dye
+        rule.onNodeWithTag("tiletex-juji").tap()
+        rule.onNodeWithTag("tilestitch-double").tap()
+        rule.onNodeWithTag("tilecorners-square").tap()
         rule.waitForIdle()
 
         assertEquals(10, look.tileColors["TASKS"])
@@ -52,7 +59,7 @@ class HomeTilesTest {
         assertEquals(TileCorners.SQUARE, look.tileCorners)
         assertEquals(null, look.tileTextures["NOTES"])
 
-        rule.onNodeWithTag("tile-style-all").performScrollTo().performClick()
+        rule.onNodeWithTag("tile-style-all").tap()
         rule.waitForIdle()
         assertEquals(HomePattern.JUJI, look.tileTextures["NOTES"])
         assertEquals(TileStitch.DOUBLE, look.tileStitches["JOURNAL"])
