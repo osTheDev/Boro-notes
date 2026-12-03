@@ -125,6 +125,32 @@ class InnerStudioLayoutTest {
     @get:Rule val rule = createComposeRule()
 
     @Test
+    fun projectsOnTheTableAndFinishedShareOnePage() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val projects = FakeProjectRepository(
+            listOf(
+                com.boro.notes.data.Project(id = 1, name = "Crane jeans", step = com.boro.notes.data.ProjectStep.SEWING),
+                com.boro.notes.data.Project(id = 2, name = "Chore coat", step = com.boro.notes.data.ProjectStep.FINISHED),
+            )
+        )
+        val projectsVm = ProjectsViewModel(projects, designs, ideas)
+        rule.setContent { testRoot(notesVm, designsVm, projectsVm = projectsVm, ideasVm = IdeasViewModel(ideas)) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-PROJECTS").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("projects-table").assertIsDisplayed()
+        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PROJECT_PREFIX}1").assertIsDisplayed()
+        rule.onNodeWithTag("projects-finished").assertIsDisplayed()
+        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PROJECT_PREFIX}2").assertIsDisplayed()
+    }
+
+    @Test
     fun collagePinsASavedIdea() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())
