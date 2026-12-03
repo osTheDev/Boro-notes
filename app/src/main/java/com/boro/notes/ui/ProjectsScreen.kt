@@ -108,6 +108,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.data.Design
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.boro.notes.data.MaterialKind
 import com.boro.notes.data.turned
 import androidx.compose.material.icons.filled.Rotate90DegreesCcw
@@ -143,49 +144,52 @@ private val MARK_SIZES = listOf("Fine" to 2f, "Medium" to 4f, "Bold" to 8f)
 internal fun photoDate(millis: Long): String =
     DateTimeFormatter.ofPattern("d MMM").format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
 
-/** The Projects tab: what's on the table (with its step), and a shelf of finished pieces. */
+/** The Projects tab, one page: what's on the table (with its step), then the shelf of finished pieces. */
 @Composable
 fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val latest by vm.latestPhotos.collectAsStateWithLifecycle()
-    var finished by rememberSaveable { mutableStateOf(false) }
     val active = projects.filter { it.step != ProjectStep.FINISHED }
     val done = projects.filter { it.step == ProjectStep.FINISHED }
     val cs = MaterialTheme.colorScheme
     Box(modifier.fillMaxSize().testTag(TAG_PROJECTS)) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !finished, onClick = { finished = false }, label = { Text("On the table ${active.size}") })
-                FilterChip(
-                    selected = finished, onClick = { finished = true },
-                    leadingIcon = { Icon(Icons.Filled.Star, null, Modifier.size(16.dp)) },
-                    label = { Text("Finished ${done.size}") }, modifier = Modifier.testTag("projects-finished"),
-                )
+        if (projects.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.Inventory2, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("Nothing on the table", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Tap + to start a project, then add photos as it comes together. Finished pieces shelve below.",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                    )
+                }
             }
-            val list = if (finished) done else active
-            if (list.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.Inventory2, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(44.dp))
-                        Spacer(Modifier.height(8.dp))
-                        Text(if (finished) "Finished pieces land here" else "Nothing on the table", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (finished) "Move a project to Finished to shelve it. You can spin a new garment off it later."
-                            else "Tap + to start a project, then add photos as it comes together.",
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                        )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(150.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item(key = "head-table", span = { GridItemSpan(maxLineSpan) }) {
+                    ProjectsHeader("On the table", active.size, null, Modifier.testTag("projects-table"))
+                }
+                if (active.isEmpty()) {
+                    item(key = "none-table", span = { GridItemSpan(maxLineSpan) }) {
+                        Text("Nothing on the table right now. Tap + to start one.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(if (finished) 140.dp else 170.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(list, key = { it.id }) { p ->
-                        ProjectCard(p, p.cover ?: latest[p.id], finished) { vm.openProject(p.id) }
+                items(active, key = { it.id }) { p ->
+                    ProjectCard(p, p.cover ?: latest[p.id], shelf = false) { vm.openProject(p.id) }
+                }
+                if (done.isNotEmpty()) {
+                    item(key = "head-finished", span = { GridItemSpan(maxLineSpan) }) {
+                        ProjectsHeader("Finished", done.size, Icons.Filled.Star, Modifier.padding(top = 10.dp).testTag("projects-finished"))
+                    }
+                    items(done, key = { it.id }) { p ->
+                        ProjectCard(p, p.cover ?: latest[p.id], shelf = true) { vm.openProject(p.id) }
                     }
                 }
             }
@@ -194,6 +198,23 @@ fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
             onClick = vm::create,
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp).testTag(TAG_NEW_PROJECT),
         ) { Icon(Icons.Filled.Add, "New project") }
+    }
+}
+
+/** A section title on the Projects page, with its count. */
+@Composable
+private fun ProjectsHeader(title: String, count: Int, icon: androidx.compose.ui.graphics.vector.ImageVector?, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text("$count", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+        }
+        HorizontalDivider(Modifier.padding(top = 4.dp), color = cs.outlineVariant)
     }
 }
 
