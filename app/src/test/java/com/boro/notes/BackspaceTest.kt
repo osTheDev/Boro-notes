@@ -90,10 +90,18 @@ class BackspaceTest {
         set.invoke(this, TextFieldValue(v.text.removeRange(c - 1, c), TextRange(c - 1)))
     }
 
+    private fun RichTextState.fieldText(): String {
+        val get = RichTextState::class.java.declaredMethods.first { it.name.startsWith("getTextFieldValue") }.apply { isAccessible = true }
+        return (get.invoke(this) as TextFieldValue).text
+    }
+
+    /** Just after the last line's bullet or number (its prefix ends in a space of some kind). */
     private fun startOfLastItem(s: RichTextState): Int {
-        val t = s.annotatedString.text
+        val t = s.fieldText().trimEnd()
         val line = t.lastIndexOf('\n') + 1
-        return t.indexOf(' ', line) + 1
+        val gap = (line until t.length).firstOrNull { Character.isWhitespace(t[it]) || Character.isSpaceChar(t[it]) }
+        val dump = t.map { "%04x".format(it.code) }
+        return (gap ?: error("no list prefix in '$t' $dump")) + 1
     }
 
     @Test
@@ -102,8 +110,7 @@ class BackspaceTest {
             val s = RichTextState().apply { setHtml(html) }
             s.selection = TextRange(startOfLastItem(s))
             s.imeBackspace()
-            println("$html -> '${s.annotatedString.text}' ${s.toHtml()}")
-            assertFalse(html, s.isUnorderedList || s.isOrderedList)
+            assertFalse("$html -> '${s.fieldText()}' ${s.toHtml()}", s.isUnorderedList || s.isOrderedList)
         }
     }
 }
