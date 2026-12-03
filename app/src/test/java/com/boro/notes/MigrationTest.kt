@@ -8,6 +8,7 @@ import com.boro.notes.data.NoteDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -241,8 +242,80 @@ class MigrationTest {
             val tasks = com.boro.notes.data.RoomTaskRepository(database.taskDao())
             tasks.addWish("Coat", 12_000)
             assertEquals(listOf("Coat"), tasks.observeWishes().first().map { it.name })
+            // v9: projects with dated photos, and the Sketch board's ideas.
+            val projects = com.boro.notes.data.RoomProjectRepository(database.projectDao())
+            val projectId = projects.create(com.boro.notes.data.Project(name = "Crane jeans"))
+            projects.addPhoto(projectId, "knee.jpg")
+            assertEquals(listOf("Crane jeans"), projects.observeProjects().first().map { it.name })
+            assertEquals(listOf("knee.jpg"), projects.observePhotos(projectId).first().map { it.file })
+            assertEquals(com.boro.notes.data.ProjectStep.DESIGN, projects.get(projectId)!!.step)
+            val ideas = com.boro.notes.data.RoomIdeaRepository(database.ideaDao())
+            ideas.create(com.boro.notes.data.Idea(title = "Scoop", collection = "Pockets"))
+            assertEquals(listOf("Pockets"), ideas.observeIdeas().first().map { it.collection })
         } finally {
             database.close()
+        }
+    }
+
+    /** A build older than the data must never open (or wipe) it. */
+    @Test
+    fun newerDatabaseIsLeftUntouched() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-test-newer.db"
+        context.deleteDatabase(name)
+        val file = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
+        val newer = com.boro.notes.data.DB_VERSION + 1
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+            db.execSQL("INSERT INTO notes (title) VALUES ('From the future')")
+            db.version = newer
+        }
+
+        assertEquals(newer, NoteDatabase.storedVersion(context, name))
+        val opened = runCatching { NoteDatabase.create(context, name) }
+        assertTrue(opened.isFailure)
+
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals(newer, db.version)
+            db.rawQuery("SELECT title FROM notes", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("From the future", c.getString(0))
+            }
+        }
+    }
+
+    /** Every upgrade first copies the old database into filesDir/db-backups. */
+    @Test
+    fun upgradeKeepsABackupOfTheOldDatabase() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-test-backup.db"
+        context.deleteDatabase(name)
+        java.io.File(context.filesDir, "db-backups").deleteRecursively()
+        val file = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+            )
+            db.execSQL("INSERT INTO notes (title, body, createdAt, updatedAt) VALUES ('Backed up', '', 1, 1)")
+            db.version = 1
+        }
+
+        val database = NoteDatabase.create(context, name)
+        try {
+            assertEquals(listOf("Backed up"), database.noteDao().observe("").first().map { it.title })
+        } finally {
+            database.close()
+        }
+        assertEquals(com.boro.notes.data.DB_VERSION, NoteDatabase.storedVersion(context, name))
+
+        val backup = java.io.File(context.filesDir, "db-backups").listFiles { f -> f.name.startsWith("$name.v1.") && !f.name.endsWith("-wal") && !f.name.endsWith("-shm") }!!.single()
+        SQLiteDatabase.openDatabase(backup.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals(1, db.version)
+            db.rawQuery("SELECT title FROM notes", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("Backed up", c.getString(0))
+            }
         }
     }
 }

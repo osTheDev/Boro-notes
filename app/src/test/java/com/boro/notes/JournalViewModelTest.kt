@@ -90,6 +90,18 @@ class JournalViewModelTest {
         assertEquals(listOf(first), repo.pages.value.map { it.id })
     }
 
+    @Test fun newPageOnABlankPageDoesNotStackEmptyPages() = runTest(dispatcher) {
+        vm.createJournal("Days", 0, 0)
+        advanceUntilIdle()
+        vm.newPageToday()
+        advanceUntilIdle()
+        val first = vm.page.value!!.id
+        vm.newPage()
+        advanceUntilIdle()
+        assertEquals(first, vm.page.value!!.id)
+        assertEquals(1, repo.pages.value.size)
+    }
+
     @Test fun blankPageIsDroppedWhenLeft() = runTest(dispatcher) {
         vm.createJournal("Days", 0, 0)
         advanceUntilIdle()
@@ -104,7 +116,7 @@ class JournalViewModelTest {
     @Test fun trashAndRestore() = runTest(dispatcher) {
         val notes = FakeNoteRepository(listOf(Note(id = 1, title = "Old note")))
         val designs = FakeDesignRepository()
-        val trash = TrashViewModel(notes, designs, repo)
+        val trash = TrashViewModel(notes, designs, repo, FakeProjectRepository(), FakeIdeaRepository())
         vm.createJournal("Days", 0, 0)
         advanceUntilIdle()
         vm.newPageToday()

@@ -409,6 +409,8 @@ class JournalViewModel(
     /** A fresh page dated today, even if today already has one (turning to a blank page). */
     fun newPage() {
         val journal = _openId.value ?: return
+        // Already on a blank page: that's the new page, so don't stack up empty ones.
+        if (_page.value?.let(::isBlank) == true) return
         // The current page stays up until the new one exists, then they swap in one step.
         viewModelScope.launch { startPage(journal, today().toEpochDay()) }
     }
