@@ -97,7 +97,7 @@ class BackspaceTest {
 
     /** Just after the last line's bullet or number (its prefix ends in a space of some kind). */
     private fun startOfLastItem(s: RichTextState): Int {
-        val t = s.fieldText().trimEnd()
+        val t = s.fieldText()
         val line = t.lastIndexOf('\n') + 1
         val gap = (line until t.length).firstOrNull { Character.isWhitespace(t[it]) || Character.isSpaceChar(t[it]) }
         val dump = t.map { "%04x".format(it.code) }
