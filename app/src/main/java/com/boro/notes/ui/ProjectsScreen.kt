@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -749,7 +751,8 @@ private fun PhotoViewer(
 
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize().testTag(TAG_PHOTO_VIEWER), color = Color(0xFF151515), contentColor = Color.White) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            // The photo shrinks while the keyboard is up, so the caption sits right on top of it.
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close, modifier = Modifier.testTag("photo-close")) { Icon(Icons.Filled.Close, "Close") }
                     Text(photoDate(photo.takenAt), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -831,6 +834,8 @@ private fun PhotoViewer(
                     MaterialTheme.typography.bodyMedium.copy(color = Color.White),
                     Modifier.padding(horizontal = 16.dp).testTag("photo-caption"),
                 )
+                // The tools step aside while typing a caption.
+                if (!keyboardUp()) {
                 FlowRow(
                     Modifier.fillMaxWidth().padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -860,6 +865,7 @@ private fun PhotoViewer(
                     style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
                 )
+                }
             }
         }
         newPinAt?.let { at ->

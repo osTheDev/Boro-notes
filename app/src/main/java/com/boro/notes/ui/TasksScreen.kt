@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
@@ -359,7 +357,7 @@ private fun HabitEditor(initial: Habit?, onCancel: () -> Unit, onSave: (String, 
                 onValueChange = { name = it },
                 placeholder = { Text("What to do, e.g. Sketch a pocket") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("habit-name"),
+                modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag("habit-name"),
             )
             Text("Colour", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -437,7 +435,7 @@ private fun TodoInput(vm: TasksViewModel) {
                 Icon(Icons.Filled.Add, "Add to-do")
             }
         },
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(TAG_TODO_INPUT),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).liftAboveKeyboard().testTag(TAG_TODO_INPUT),
     )
 }
 
@@ -450,6 +448,7 @@ private fun CompactTodoInput(vm: TasksViewModel) {
     Row(
         Modifier
             .fillMaxWidth()
+            .liftAboveKeyboard()
             .height(40.dp)
             .clip(RoundedCornerShape(50))
             .background(cs.surfaceContainerHigh),
@@ -506,7 +505,7 @@ private fun TodoRow(todo: Todo, vm: TasksViewModel) {
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { save() }),
             trailingIcon = { IconButton(onClick = save) { Icon(Icons.Filled.Check, "Save") } },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).liftAboveKeyboard(),
         )
         return
     }
@@ -651,21 +650,10 @@ private fun WishInput(vm: TasksViewModel) {
     val add = { if (ok) { vm.addWish(name, price); name = ""; price = "" } }
     val cs = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface)
-    // While typing here, keep the pill just above the keyboard.
-    val requester = remember { BringIntoViewRequester() }
-    var typing by remember { mutableStateOf(false) }
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(typing, imeBottom) {
-        if (typing) {
-            delay(80)
-            runCatching { requester.bringIntoView() }
-        }
-    }
     Row(
         Modifier
             .fillMaxWidth()
-            .bringIntoViewRequester(requester)
-            .onFocusChanged { typing = it.hasFocus }
+            .liftAboveKeyboard()
             .height(40.dp)
             .clip(RoundedCornerShape(50))
             .background(cs.surfaceContainerHigh),
@@ -721,7 +709,7 @@ private fun WishRow(wish: Wish, vm: TasksViewModel, share: Float, canMove: Boole
         var name by rememberSaveable { mutableStateOf(wish.name) }
         var price by rememberSaveable { mutableStateOf(java.math.BigDecimal.valueOf(wish.price, 2).stripTrailingZeros().toPlainString()) }
         val save = { if (name.isNotBlank() && TasksViewModel.parsePrice(price) != null) { vm.editWish(wish, name, price); editing = false } }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp).liftAboveKeyboard()) {
             OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f))
             OutlinedTextField(
                 value = price, onValueChange = { price = it }, singleLine = true, shape = RoundedCornerShape(14.dp),

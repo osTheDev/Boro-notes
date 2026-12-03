@@ -336,7 +336,7 @@ internal fun PlainField(
                 inner()
             }
         },
-        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp).liftAboveKeyboard(),
     )
 }
 

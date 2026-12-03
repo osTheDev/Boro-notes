@@ -181,7 +181,7 @@ private fun Caption(editor: DocEditor, id: String, value: String, onChange: (Str
                 inner()
             }
         },
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).onFocusChanged { typing = it.isFocused },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).liftAboveKeyboard().onFocusChanged { typing = it.isFocused },
     )
 }
 

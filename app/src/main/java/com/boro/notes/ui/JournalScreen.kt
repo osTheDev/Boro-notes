@@ -329,7 +329,7 @@ private fun CoverEditor(
                     label = { Text("Title") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    modifier = Modifier.fillMaxWidth().testTag(TAG_COVER_TITLE),
+                    modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag(TAG_COVER_TITLE),
                 )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PUNCH_COLORS.indices.forEach { i ->
@@ -833,7 +833,7 @@ private fun SpreadPage(
                                 focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent,
                             ),
-                            modifier = Modifier.fillMaxWidth().testTag("spread-title-$side"),
+                            modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag("spread-title-$side"),
                         )
                     },
                 )
@@ -1239,7 +1239,7 @@ private fun PageEditor(
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
-                        modifier = Modifier.fillMaxWidth().testTag(TAG_PAGE_TITLE),
+                        modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag(TAG_PAGE_TITLE),
                     )
                 },
             )
