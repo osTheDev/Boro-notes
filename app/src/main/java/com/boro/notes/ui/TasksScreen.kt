@@ -91,12 +91,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-/** Punch card colours: indigo, rust, sage, ochre, plum, teal, brick, slate. */
-val PUNCH_COLORS = listOf(
-    Color(0xFF2E4A7D), Color(0xFFB5562B), Color(0xFF5E8259), Color(0xFFC08A1E),
-    Color(0xFF7A3E6E), Color(0xFF2D7C7A), Color(0xFF9C3D35), Color(0xFF4F5B66),
-)
-
 private val DAY_LETTERS = listOf("M", "T", "W", "T", "F", "S", "S")
 
 const val TAG_TASKS = "tasksScreen"
@@ -360,19 +354,7 @@ private fun HabitEditor(initial: Habit?, onCancel: () -> Unit, onSave: (String, 
                 modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag("habit-name"),
             )
             Text("Colour", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PUNCH_COLORS.forEachIndexed { i, c ->
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(c)
-                            .border(if (color == i) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                            .clickable { color = i },
-                        contentAlignment = Alignment.Center,
-                    ) { if (color == i) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
-                }
-            }
+            SwatchPicker(selected = color, onPick = { color = it }, tagPrefix = "habit-colour", swatch = 30.dp)
             Text("Days per week", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (n in 1..7) {
