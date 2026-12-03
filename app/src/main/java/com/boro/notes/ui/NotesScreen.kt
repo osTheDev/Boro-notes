@@ -312,7 +312,7 @@ internal fun EditorPane(
                                 focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent,
                             ),
-                            modifier = Modifier.fillMaxWidth().testTag(TAG_TITLE),
+                            modifier = Modifier.fillMaxWidth().liftAboveKeyboard().testTag(TAG_TITLE),
                         )
                     },
                 )

@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBars
@@ -50,7 +53,7 @@ private fun FullScreenNote(note: EditorState, vm: NotesViewModel, fromDesign: Bo
     val back = { if (fromDesign) vm.setFullScreen(false) else vm.close() }
     BackHandler { if (listOpen) listOpen = false else back() }
 
-    Row(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize().imePadding()) {
         if (listOpen && !fromDesign) {
             NoteListPane(
                 notes = notes,
@@ -91,6 +94,7 @@ enum class Section(val label: String, val icon: ImageVector, val tag: String) {
 }
 
 /** Top level: Home, Notes, Designs and Tasks, with a bottom bar on the cover screen and a side rail on the inner screen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BoroRoot(
     notesVm: NotesViewModel,
@@ -132,8 +136,10 @@ fun BoroRoot(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= TWO_PANE_MIN_WIDTH
+        // Every screen ends at the top of the keyboard, so whatever is being typed in can sit just
+        // above it (see liftAboveKeyboard).
         val content = @Composable { modifier: Modifier ->
-            Box(modifier) {
+            Box(modifier.imePadding()) {
                 when (section) {
                     Section.HOME -> {
                         val notes by notesVm.notes.collectAsStateWithLifecycle()
@@ -191,6 +197,8 @@ fun BoroRoot(
                 content(Modifier.weight(1f).fillMaxSize())
             }
         } else {
+            // The bottom bar steps aside while typing, so the field gets the space right above the keys.
+            val typing = WindowInsets.isImeVisible
             // Full-screen editors hide the bar so the note or canvas gets the whole cover screen.
             val showBar = when (section) {
                 Section.NOTES -> !noteOpen
@@ -198,7 +206,7 @@ fun BoroRoot(
                 // An open book gets the whole cover screen (closed cover or pages).
                 Section.JOURNAL -> !bookOpen
                 Section.HOME, Section.TASKS -> true
-            }
+            } && !typing
             Column(Modifier.fillMaxSize()) {
                 content(
                     Modifier

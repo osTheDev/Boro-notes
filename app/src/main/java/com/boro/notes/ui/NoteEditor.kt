@@ -102,6 +102,8 @@ import com.mohamedrejeb.richeditor.model.RichTextState
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 
@@ -551,13 +553,19 @@ private fun RichArea(
     val bringIntoView = remember { BringIntoViewRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val lineGap = with(LocalDensity.current) { 32.dp.toPx() }
+    // ...and again once the keyboard has slid up, so the line being written sits just above it.
+    val keyboard = rememberKeyboardHeight()
     LaunchedEffect(state, editor.focused == key) {
         if (editor.focused != key) return@LaunchedEffect
-        snapshotFlow { Triple(state.selection, state.annotatedString.text.length, layout) }
-            .collect { (sel, _, l) ->
-                if (l == null) return@collect
+        var lastKeyboard = keyboard()
+        snapshotFlow { Triple(state.selection, state.annotatedString.text.length, layout) to keyboard() }
+            .collectLatest { (t, kb) ->
+                val (sel, _, l) = t
+                if (l == null) return@collectLatest
+                // While the keyboard is still moving, wait for it to settle.
+                if (kb != lastKeyboard) { lastKeyboard = kb; delay(80) }
                 val offset = sel.end.coerceIn(0, l.layoutInput.text.length)
-                val r = runCatching { l.getCursorRect(offset) }.getOrNull() ?: return@collect
+                val r = runCatching { l.getCursorRect(offset) }.getOrNull() ?: return@collectLatest
                 bringIntoView.bringIntoView(Rect(r.left, r.top, r.right + 1f, r.bottom + lineGap))
             }
     }
@@ -628,6 +636,7 @@ private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
             }),
             modifier = Modifier
                 .weight(1f)
+                .liftAboveKeyboard()
                 .onEmptyBackspace({ editor.latest(block).text.isEmpty() }) { editor.backspaceEmpty(editor.latest(block)) }
                 .trackFocus(editor, block.id),
         )
@@ -674,6 +683,7 @@ private fun TableBlockView(editor: DocEditor, block: TableBlock, wide: Boolean) 
                                 .heightIn(min = 40.dp)
                                 .background(if (r == 0) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
                                 .border(0.5.dp, line)
+                                .liftAboveKeyboard()
                                 .trackFocus(editor, "${block.id}@$r,$c"),
                         )
                     }
