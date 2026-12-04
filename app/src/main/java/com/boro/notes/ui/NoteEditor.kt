@@ -70,6 +70,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
@@ -242,9 +247,13 @@ internal class DocEditor(initial: NoteDoc) {
         is DividerBlock, is ImageBlock, is DrawingBlock -> null
     }
 
+    /** Where the cursor goes in a checklist item the next time it's shown: (block id, offset). */
+    var checkCursor by mutableStateOf<Pair<String, Int>?>(null)
+
     /** Moves the cursor (and keyboard) to the end of [key]. */
     fun focusEnd(key: String) {
         rich[key]?.let { it.selection = TextRange(it.annotatedString.text.length) }
+        (doc.blocks.firstOrNull { it.id == key } as? CheckBlock)?.let { checkCursor = key to it.text.length }
         pendingFocus = key
     }
 
@@ -284,6 +293,30 @@ internal class DocEditor(initial: NoteDoc) {
         }
         focusEnd(target)
         return true
+    }
+
+    /**
+     * Backspace at the very start of a checklist item, like any other editor:
+     * an empty item goes (the cursor moves up to the end of the line above); words join the item
+     * above when that's a checklist item too; otherwise the checkbox goes and the words stay
+     * as an ordinary line.
+     */
+    fun backspaceCheck(b: CheckBlock) {
+        val i = doc.indexOf(b.id)
+        if (i < 0) return
+        if (b.text.isEmpty() && backspaceEmpty(b)) return
+        val above = doc.blocks.getOrNull(i - 1)
+        if (above is CheckBlock) {
+            update(doc.replace(above.copy(text = above.text + b.text)).remove(b.id))
+            checkCursor = above.id to above.text.length
+            pendingFocus = above.id
+            return
+        }
+        val line = TextBlock(NoteDoc.newId(), text = b.text)
+        update(doc.copy(blocks = doc.blocks.map { if (it.id == b.id) line else it }))
+        rich[line.id]?.selection = TextRange(0)
+        focused = null
+        pendingFocus = line.id
     }
 }
 
@@ -611,8 +644,38 @@ private fun TextBlockView(editor: DocEditor, block: TextBlock, placeholder: Bool
     }
 }
 
+/**
+ * Checklist items keep a hidden space in front of the words. Soft keyboards (Samsung's in
+ * particular) don't send a backspace key when there's nothing before the cursor, so without it a
+ * backspace at the start of an item never reaches the app; with it, that backspace deletes the
+ * space, which we see as "backspace at the start". A space (rather than an invisible character)
+ * keeps the keyboard's auto-capitals and word suggestions working.
+ */
+private const val CHECK_LEAD = " "
+
+/** Hides [CHECK_LEAD]: the cursor can never sit in front of it. */
+private val hideCheckLead = VisualTransformation { text ->
+    val shown = text.text.length - CHECK_LEAD.length
+    TransformedText(
+        AnnotatedString(text.text.drop(CHECK_LEAD.length)),
+        object : OffsetMapping {
+            override fun originalToTransformed(offset: Int) = (offset - CHECK_LEAD.length).coerceIn(0, shown.coerceAtLeast(0))
+            override fun transformedToOriginal(offset: Int) = (offset + CHECK_LEAD.length).coerceAtMost(text.text.length)
+        },
+    )
+}
+
 @Composable
 private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
+    val lead = CHECK_LEAD.length
+    var value by remember { mutableStateOf(TextFieldValue(CHECK_LEAD + block.text, TextRange(lead + block.text.length))) }
+    // Follow changes made outside the field (an item merged into this one, the cursor moved here).
+    val cursor = editor.checkCursor?.takeIf { it.first == block.id }?.second
+    if (value.text.substring(lead) != block.text || cursor != null) {
+        val at = (cursor ?: (value.selection.end - lead)).coerceIn(0, block.text.length) + lead
+        value = TextFieldValue(CHECK_LEAD + block.text, TextRange(at))
+        if (cursor != null) editor.checkCursor = null
+    }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag(TAG_NOTE_CHECK)) {
         Checkbox(
             checked = block.checked,
@@ -620,10 +683,27 @@ private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
             onCheckedChange = { editor.update(editor.doc.replace(editor.latest(block).copy(checked = it))) },
         )
         BasicTextField(
-            value = block.text,
-            onValueChange = { editor.update(editor.doc.replace(editor.latest(block).copy(text = it))) },
+            value = value,
+            onValueChange = { v ->
+                val current = editor.latest(block)
+                if (v.text == value.text.substring(lead) && v.selection == TextRange(0)) {
+                    // Only the hidden space went: backspace at the start of the item.
+                    value = value.copy(selection = TextRange(lead))
+                    editor.backspaceCheck(current)
+                    return@BasicTextField
+                }
+                value = if (v.text.startsWith(CHECK_LEAD)) {
+                    v.copy(selection = TextRange(maxOf(lead, v.selection.start), maxOf(lead, v.selection.end)))
+                } else {
+                    // The space was replaced along with everything else (e.g. select all + paste).
+                    TextFieldValue(CHECK_LEAD + v.text, TextRange(lead + v.text.length))
+                }
+                val text = value.text.substring(lead)
+                if (text != current.text) editor.update(editor.doc.replace(current.copy(text = text)))
+            },
             singleLine = true,
             readOnly = editor.readOnly,
+            visualTransformation = hideCheckLead,
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = if (block.checked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 textDecoration = if (block.checked) TextDecoration.LineThrough else null,
@@ -637,7 +717,6 @@ private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
             modifier = Modifier
                 .weight(1f)
                 .liftAboveKeyboard()
-                .onEmptyBackspace({ editor.latest(block).text.isEmpty() }) { editor.backspaceEmpty(editor.latest(block)) }
                 .trackFocus(editor, block.id),
         )
     }
