@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TaskAlt
 import com.boro.notes.ui.theme.LookSettings
 import androidx.compose.material3.Icon
@@ -90,6 +91,7 @@ enum class Section(val label: String, val icon: ImageVector, val tag: String) {
     DESIGNS("Designs", Icons.Filled.Checkroom, "navDesigns"),
     TASKS("Tasks", Icons.Filled.TaskAlt, "navTasks"),
     JOURNAL("Journal", Icons.Filled.AutoStories, "navJournal"),
+    TAROT("Tarot", Icons.Filled.Style, "navTarot"),
 }
 
 /** Top level: Home, Notes, Designs and Tasks, with a bottom bar on the cover screen and a side rail on the inner screen. */
@@ -103,6 +105,7 @@ fun BoroRoot(
     trashVm: TrashViewModel,
     projectsVm: ProjectsViewModel,
     ideasVm: IdeasViewModel,
+    tarotVm: TarotViewModel = androidx.compose.runtime.remember { TarotViewModel(InMemoryTarotStore()) },
     look: LookSettings = LookSettings(),
     onLookChange: (LookSettings) -> Unit = {},
 ) {
@@ -155,6 +158,7 @@ fun BoroRoot(
                                 punchedToday = if (tasksVm.isThisWeek) habits.count { it.punched[todayIndex] } else 0,
                                 openTodos = todos.count { !it.done },
                                 journals = journals.size,
+                                tarotOnMat = tarotVm.mat.collectAsStateWithLifecycle().value.placed.size,
                             ),
                             look = look,
                             onLookChange = onLookChange,
@@ -166,6 +170,7 @@ fun BoroRoot(
                     Section.DESIGNS -> DesignsScreen(designsVm, notesVm, wide, projectsVm, ideasVm)
                     Section.TASKS -> TasksScreen(tasksVm, wide)
                     Section.JOURNAL -> JournalScreen(journalVm, wide)
+                    Section.TAROT -> TarotScreen(tarotVm, wide)
                 }
             }
         }
@@ -204,7 +209,7 @@ fun BoroRoot(
                 Section.DESIGNS -> !sketchOpen
                 // An open book gets the whole cover screen (closed cover or pages).
                 Section.JOURNAL -> !bookOpen
-                Section.HOME, Section.TASKS -> true
+                Section.HOME, Section.TASKS, Section.TAROT -> true
             } && !typing
             Column(Modifier.fillMaxSize()) {
                 content(

@@ -37,10 +37,11 @@ class MainActivity : ComponentActivity() {
                 val trashVm: TrashViewModel = viewModel(factory = TrashViewModel.factory(app.repository, app.designs, app.journals, app.projects, app.ideas))
                 val projectsVm: ProjectsViewModel = viewModel(factory = ProjectsViewModel.factory(app.projects, app.designs, app.ideas))
                 val ideasVm: IdeasViewModel = viewModel(factory = IdeasViewModel.factory(app.ideas))
+                val tarotVm: com.boro.notes.ui.TarotViewModel = viewModel(factory = com.boro.notes.ui.TarotViewModel.factory(com.boro.notes.ui.PrefsTarotStore(app)))
                 // Sets the theme's text colour for everything below, so text without its own colour
                 // never falls back to black (unreadable in dark mode).
                 androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
-                    BoroRoot(notesVm, designsVm, tasksVm, journalVm, trashVm, projectsVm, ideasVm, look, app.look::update)
+                    BoroRoot(notesVm, designsVm, tasksVm, journalVm, trashVm, projectsVm, ideasVm, tarotVm, look, app.look::update)
                 }
             }
         }
