@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
@@ -872,27 +873,22 @@ private fun MatCardView(
     val flipAngle by animateFloatAsState(if (c.faceUp) 180f else 0f, tween(380, easing = FastOutSlowInEasing), label = "flip")
     val turnAngle by animateFloatAsState(rotation, tween(320, easing = FastOutSlowInEasing), label = "turn")
     val lift by animateFloatAsState(if (dragging) 1f else 0f, tween(140), label = "lift")
+    // Touch is handled on a plain, untransformed box (sideways when the card is laid across), so
+    // finger movement is always in screen terms; only the inner box spins, flips and lifts.
+    val boxW = if (c.turned) cardH else cardW
+    val boxH = if (c.turned) cardW else cardH
+    val bw = if (c.turned) ch else cw
+    val bh = if (c.turned) cw else ch
     Box(
         Modifier
             .offset {
                 val p = pos.value + drag
-                IntOffset((p.x - cw / 2).roundToInt(), (p.y - ch / 2).roundToInt())
+                IntOffset((p.x - bw / 2).roundToInt(), (p.y - bh / 2).roundToInt())
             }
-            .size(cardW, cardH)
+            .size(boxW, boxH)
             .zIndex(if (dragging) 999f else z.toFloat())
-            .graphicsLayer {
-                rotationZ = turnAngle
-                rotationY = flipAngle
-                cameraDistance = 14f * density.density
-                val s = 1f + 0.05f * lift
-                scaleX = s
-                scaleY = s
-                shadowElevation = (3f + 13f * lift) * density.density
-                shape = CARD_SHAPE
-                clip = false
-            }
             .testTag("matCard-${c.card}")
-            .pointerInput(c.card, rotation) {
+            .pointerInput(c.card) {
                 dragAfterSlop(
                     onStart = { scope.launch { pos.stop() }; drag = Offset.Zero; dragging = true },
                     onEnd = {
@@ -902,8 +898,7 @@ private fun MatCardView(
                             scope.launch { pos.snapTo(pos.value + drag); drag = Offset.Zero; pos.animateTo(target, glide) }
                         }
                     },
-                    // The card is rotated; undo that so it follows the finger on screen.
-                    onDrag = { amount -> drag += amount.rotate(rotation) },
+                    onDrag = { amount -> drag += amount },
                 )
             }
             .combinedClickable(
@@ -913,12 +908,29 @@ private fun MatCardView(
                 onDoubleClick = { reverse() },
                 onClick = { flip() },
             ),
+        contentAlignment = Alignment.Center,
     ) {
-        // The face is drawn mirrored so it reads the right way once the card has flipped over.
-        if (flipAngle > 90f) {
-            TarotFace(tarotCard(c.card), Modifier.fillMaxSize().graphicsLayer { rotationY = 180f })
-        } else {
-            TarotBack(back, Modifier.fillMaxSize())
+        Box(
+            Modifier
+                .requiredSize(cardW, cardH)
+                .graphicsLayer {
+                    rotationZ = turnAngle
+                    rotationY = flipAngle
+                    cameraDistance = 14f * density.density
+                    val s = 1f + 0.05f * lift
+                    scaleX = s
+                    scaleY = s
+                    shadowElevation = (3f + 13f * lift) * density.density
+                    shape = CARD_SHAPE
+                    clip = false
+                },
+        ) {
+            // The face is drawn mirrored so it reads the right way once the card has flipped over.
+            if (flipAngle > 90f) {
+                TarotFace(tarotCard(c.card), Modifier.fillMaxSize().graphicsLayer { rotationY = 180f })
+            } else {
+                TarotBack(back, Modifier.fillMaxSize())
+            }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             Text(
@@ -934,13 +946,6 @@ private fun MatCardView(
     }
 }
 
-/** Drag deltas arrive in the card's rotated frame; turn them back into screen space. */
-private fun Offset.rotate(degrees: Float): Offset {
-    val r = Math.toRadians(degrees.toDouble())
-    val cos = kotlin.math.cos(r).toFloat()
-    val sin = kotlin.math.sin(r).toFloat()
-    return Offset(x * cos - y * sin, x * sin + y * cos)
-}
 
 /**
  * Drags that leave taps alone: nothing is consumed until the finger passes the touch slop, so a
