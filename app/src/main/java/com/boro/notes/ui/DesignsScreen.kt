@@ -283,7 +283,7 @@ private fun NewDesignFab(vm: DesignsViewModel) {
     )
     Box(Modifier.fillMaxSize()) {
         if (fanned) {
-            Box(Modifier.fillMaxSize().background(cs.scrim.copy(alpha = 0.45f)).clickable { fanned = false }.testTag("wheel-scrim"))
+            Box(Modifier.fillMaxSize().background(cs.scrim.copy(alpha = 0.78f)).clickable { fanned = false }.testTag("wheel-scrim"))
         }
         val corner = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp)
         run {
@@ -293,10 +293,10 @@ private fun NewDesignFab(vm: DesignsViewModel) {
                     val rad = Math.toRadians(a.toDouble())
                     Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
                 }
-                (place(garments, 215f, 180f, 270f) + place(inner, 100f, 195f, 255f)).forEach { (item, dx, dy) ->
+                (place(garments, 235f, 180f, 270f) + place(inner, 100f, 195f, 255f)).forEach { (item, dx, dy) ->
                     // Centred on the + button's centre, then pushed out along its spoke.
                     Column(
-                        corner.offset((dx + 10f).dp, (dy + 18f).dp).width(76.dp).height(92.dp)
+                        corner.offset((dx + 20f).dp, (dy + 18f).dp).width(96.dp).height(92.dp)
                             .clip(RoundedCornerShape(16.dp)).clickable { fanned = false; item.action() }.testTag(item.tag),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -304,7 +304,7 @@ private fun NewDesignFab(vm: DesignsViewModel) {
                             if (item.garment != null) GarmentPreview(item.garment, Modifier.size(48.dp), ink = cs.onSurface)
                             else Icon(if (item.tag == "wheel-freeform") Icons.Filled.Brush else Icons.Filled.Straighten, null, tint = cs.onSurface)
                         }
-                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = Color.White, textAlign = TextAlign.Center, maxLines = 2)
+                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = Color.White, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
                     }
                 }
             }

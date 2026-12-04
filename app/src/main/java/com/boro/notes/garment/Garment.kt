@@ -285,8 +285,6 @@ object Garments {
     const val BAND = 1.5f
     private fun kneeY(d: Dims) = d.kneeLine
     fun hemY(d: Dims) = d.rise + d.inseam
-    private fun centre(d: Dims) = d.thigh / 2f + 0.15f
-
     fun landmarkY(d: Dims, l: Landmark): Float = when (l) {
         Landmark.WAIST -> 0f
         Landmark.HIP -> d.hipLine
@@ -295,26 +293,48 @@ object Garments {
         Landmark.HEM -> hemY(d)
     }
 
+    /**
+     * The leg as seen from the front, laid flat: at the crotch both legs together are only as wide
+     * as the seat (a flat thigh measurement includes the back panel, which you can't see), then each
+     * leg hangs straight down from there, widening only if the knee or hem is wider than it.
+     */
+    private data class LegShape(val outThigh: Float, val inThigh: Float, val outKnee: Float, val inKnee: Float, val outHem: Float, val inHem: Float)
+
+    private fun legShape(d: Dims): LegShape {
+        val outThigh = d.hip / 2f - 0.25f
+        val inThigh = max(0.2f, outThigh - d.thigh)
+        val c = (outThigh + inThigh) / 2f
+        val hemC = max(c, d.hem / 2f + 0.25f)
+        val outHem = hemC + d.hem / 2f
+        val inHem = hemC - d.hem / 2f
+        // The knee never bows the leg out (or in) past a straight line from thigh to hem.
+        val t = ((kneeY(d) - d.rise - 1f) / (hemY(d) - d.rise - 1f)).coerceIn(0f, 1f)
+        val kneeC = max(c, d.knee / 2f + 0.25f)
+        val outKnee = min(kneeC + d.knee / 2f, outThigh + (outHem - outThigh) * t)
+        val inKnee = max(kneeC - d.knee / 2f, inThigh + (inHem - inThigh) * t)
+        return LegShape(outThigh, inThigh, outKnee, inKnee, outHem, inHem)
+    }
+
     /** The right-hand outseam's guide points, top to bottom. */
     private fun outBase(d: Dims): List<Pt> {
-        val c = centre(d)
+        val l = legShape(d)
         val hipY = min(d.seatLine, d.rise - 0.5f)
         return listOf(
             Pt(d.waist / 2f, 0f),
             Pt(d.hip / 2f, hipY),
-            Pt(c + d.thigh / 2f, d.rise + 1f),
-            Pt(c + d.knee / 2f, kneeY(d)),
-            Pt(c + d.hem / 2f, hemY(d)),
+            Pt(l.outThigh, d.rise + 1f),
+            Pt(l.outKnee, kneeY(d)),
+            Pt(l.outHem, hemY(d)),
         )
     }
 
     private fun inBase(d: Dims): List<Pt> {
-        val c = centre(d)
+        val l = legShape(d)
         return listOf(
             Pt(0f, d.rise),
-            Pt(c - d.thigh / 2f, d.rise + 1f),
-            Pt(c - d.knee / 2f, kneeY(d)),
-            Pt(c - d.hem / 2f, hemY(d)),
+            Pt(l.inThigh, d.rise + 1f),
+            Pt(l.inKnee, kneeY(d)),
+            Pt(l.inHem, hemY(d)),
         )
     }
 
