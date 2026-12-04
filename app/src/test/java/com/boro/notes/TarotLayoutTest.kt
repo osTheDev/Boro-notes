@@ -6,6 +6,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.ui.InMemoryTarotStore
 import com.boro.notes.ui.TAG_TAROT_DECK
@@ -74,7 +76,7 @@ class InnerTarotLayoutTest {
         rule.onNodeWithTag(TAG_TAROT_DECK).performClick()
         rule.waitForIdle()
         val placed = vm.mat.value.placed
-        assertEquals(2, placed.size)
+        assertEquals(rule.onRoot(useUnmergedTree = true).printToString(), 2, placed.size)
         assertEquals(76, vm.mat.value.deck.size)
         // The second card went beside the first, not on top of it.
         assertTrue(placed[1].x > placed[0].x)
