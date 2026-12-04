@@ -273,6 +273,8 @@ data class TarotMat(
     val pattern: Int = 0,
     /** Index into the dye palette for the card backs. */
     val back: Int = 6,
+    /** Which 1909 rose-and-lily back ([BACK_INKS]); -1 uses the dyed sashiko back in [back]. */
+    val backArt: Int = 0,
     val cardWidth: Float = 100f,
     /** Shuffling turns some cards upside down. */
     val reversals: Boolean = true,
@@ -360,6 +362,9 @@ fun nextSlot(placed: List<MatCard>, cellW: Float, cellH: Float, startX: Float = 
     // Full: pile up in the middle, slightly offset so the new card shows.
     return (0.5f + 0.01f * (placed.size % 10)) to 0.5f
 }
+
+/** The 1909 back scan (index 0, the original blue) and recolourings of it; assets tarot/backN.jpg. */
+val BACK_INKS = listOf("1909 blue", "Charcoal", "Burgundy", "Hunter green", "Indigo")
 
 object TarotJson {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }

@@ -123,6 +123,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.studio.Fabric
 import com.boro.notes.tarot.Arcana
+import com.boro.notes.tarot.BACK_INKS
 import com.boro.notes.tarot.CARD_RATIO
 import com.boro.notes.tarot.MAT_CARD_SIZES
 import com.boro.notes.tarot.MatCard
@@ -318,7 +319,12 @@ private fun MatTools(mat: TarotMat, vm: TarotViewModel) {
             ChoiceChips(listOf("Felt", "Sashiko", "Plain"), mat.pattern, "tarotPattern") { p -> vm.change { it.copy(pattern = p) } }
         }
         PopupSection("Card backs") {
-            ColourDots(DYE_LONGS, DYE_LONGS.getOrNull(mat.back), "tarotBack") { c -> vm.change { it.copy(back = DYE_LONGS.indexOf(c).coerceAtLeast(0)) } }
+            ChoiceChips(BACK_INKS + "Dyed sashiko", if (mat.backArt in BACK_INKS.indices) mat.backArt else BACK_INKS.size, "tarotBackStyle") { i ->
+                vm.change { it.copy(backArt = if (i < BACK_INKS.size) i else -1) }
+            }
+            if (mat.backArt !in BACK_INKS.indices) {
+                ColourDots(DYE_LONGS, DYE_LONGS.getOrNull(mat.back), "tarotBack") { c -> vm.change { it.copy(back = DYE_LONGS.indexOf(c).coerceAtLeast(0)) } }
+            }
         }
     }
 }
@@ -519,19 +525,22 @@ private object TarotArt {
 
     fun cached(id: Int): ImageBitmap? = cache.get(id)
 
-    suspend fun load(context: Context, card: TarotCard): ImageBitmap? {
-        cache.get(card.id)?.let { return it }
-        if (card.id in missing) return null
+    suspend fun load(context: Context, card: TarotCard): ImageBitmap? = load(context, card.id, card.art)
+
+    suspend fun load(context: Context, key: Int, path: String): ImageBitmap? {
+        cache.get(key)?.let { return it }
+        if (key in missing) return null
         val bitmap = withContext(Dispatchers.IO) {
             runCatching {
-                context.assets.open(card.art).use {
+                context.assets.open(path).use {
                     BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })
                 }
             }.getOrNull()
         }
-        return if (bitmap == null) { missing += card.id; null } else bitmap.asImageBitmap().also { cache.put(card.id, it) }
+        return if (bitmap == null) { missing += key; null } else bitmap.asImageBitmap().also { cache.put(key, it) }
     }
 }
+
 
 @Composable
 private fun rememberTarotArt(card: TarotCard): ImageBitmap? {
@@ -586,9 +595,20 @@ fun TarotFace(card: TarotCard, modifier: Modifier = Modifier, reversed: Boolean 
     }
 }
 
-/** A card back: a dyed cloth with white sashiko crosses and a centre diamond. */
+/** A card back: the 1909 rose-and-lily scan in ink [art] ([BACK_INKS]), or (art -1) a dyed cloth with white sashiko crosses and a centre diamond. */
 @Composable
-fun TarotBack(colour: Color, modifier: Modifier = Modifier) {
+fun TarotBack(colour: Color, modifier: Modifier = Modifier, art: Int = -1) {
+    if (art in BACK_INKS.indices) {
+        val context = LocalContext.current
+        val key = -1 - art
+        var scan by remember(art) { mutableStateOf(TarotArt.cached(key)) }
+        LaunchedEffect(art) { if (scan == null) scan = TarotArt.load(context, key, "tarot/back$art.jpg") }
+        val a = scan
+        if (a != null) {
+            Image(a, null, modifier.aspectRatio(1f / CARD_RATIO).clip(CARD_SHAPE), contentScale = ContentScale.FillBounds)
+            return
+        }
+    }
     Canvas(modifier.aspectRatio(1f / CARD_RATIO).clip(CARD_SHAPE)) { drawBack(colour) }
 }
 
@@ -660,6 +680,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
     val density = LocalDensity.current
     val cloth = PUNCH_COLORS[mat.cloth.mod(PUNCH_COLORS.size)]
     val back = PUNCH_COLORS[mat.back.mod(PUNCH_COLORS.size)]
+    val backArt = mat.backArt
     BoxWithConstraints(
         // No clip here: only the cloth is rounded, so touches on the cards never go through a clip path.
         modifier.testTag(TAG_TAROT_MAT),
@@ -757,7 +778,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
             } else {
                 val layers = minOf(3, mat.deck.size)
                 for (i in layers - 1 downTo 0) {
-                    TarotBack(back, Modifier.fillMaxSize().offset(x = (i * 2).dp, y = (i * 2).dp).shadow(if (i == 0) 3.dp else 0.dp, CARD_SHAPE))
+                    TarotBack(back, art = backArt, modifier = Modifier.fillMaxSize().offset(x = (i * 2).dp, y = (i * 2).dp).shadow(if (i == 0) 3.dp else 0.dp, CARD_SHAPE))
                 }
                 Text(
                     "${mat.deck.size}", color = Color.White, style = MaterialTheme.typography.labelMedium,
@@ -769,7 +790,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         mat.placed.forEachIndexed { z, c ->
             key(c.card) {
                 MatCardView(
-                    c, back, cardW, cardH,
+                    c, back, backArt, cardW, cardH,
                     centre = Offset(c.x * matW, c.y * matH),
                     from = if (c.card == dealt) Offset(deckCx, deckCy) else null,
                     z = z,
@@ -806,7 +827,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                         .shadow(10.dp, CARD_SHAPE),
                 ) {
                     if (mat.dealFaceUp) TarotFace(tarotCard(top), Modifier.fillMaxSize(), reversed = top in mat.upsideDown)
-                    else TarotBack(back, Modifier.fillMaxSize())
+                    else TarotBack(back, art = backArt, modifier = Modifier.fillMaxSize())
                 }
             }
         }
@@ -835,6 +856,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
 private fun MatCardView(
     c: MatCard,
     back: Color,
+    backArt: Int,
     cardW: Dp,
     cardH: Dp,
     centre: Offset,
@@ -932,7 +954,7 @@ private fun MatCardView(
             if (flipAngle > 90f) {
                 TarotFace(tarotCard(c.card), Modifier.fillMaxSize().graphicsLayer { rotationY = 180f })
             } else {
-                TarotBack(back, Modifier.fillMaxSize())
+                TarotBack(back, art = backArt, modifier = Modifier.fillMaxSize())
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
