@@ -4,9 +4,11 @@ name: Fetch tarot card art
 # shrinks them and uploads them as an artifact; they are checked and committed by hand.
 on:
   push:
-    paths:
+    paths: &art
       - 'tools/tarot/fetch.py'
       - 'tools/tarot/cards.txt'
+  pull_request:
+    paths: *art
 
 permissions:
   contents: read
