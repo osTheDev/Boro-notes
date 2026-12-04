@@ -699,14 +699,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
             )
         }
 
-        fun place(cx: Float, cy: Float): Pair<Float, Float> {
+        /** Where a card dropped with its centre at [cx], [cy] px ends up: snapped, and kept whole on the mat. */
+        fun place(cx: Float, cy: Float, turned: Boolean = false): Pair<Float, Float> {
             var x = cx / matW
             var y = cy / matH
-            val halfW = cw / 2 / matW
-            val halfH = ch / 2 / matH
+            val halfW = (if (turned) ch else cw) / 2 / matW
+            val halfH = (if (turned) cw else ch) / 2 / matH
             if (current.snap) {
-                // A quarter-card grid: tidy rows without big jumps when the card is let go.
-                x = snapTo(x - startX, (cw + gap) / 4f / matW) + startX
+                // A quarter-card grid lined up with the dealing slots; it reaches every edge
+                // (the left edge too, beside the deck), it just doesn't let a card hang off.
+                val step = (cw + gap) / 4f / matW
+                x = snapTo(x - startX, step, lo = -startX, hi = 1f - startX) + startX
                 y = snapTo(y, (ch + gap) / 4f / matH)
             }
             return x.coerceIn(halfW, 1f - halfW) to y.coerceIn(halfH, 1f - halfH)
@@ -775,7 +778,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                         val cx = latest.x * matW + delta.x
                         val cy = latest.y * matH + delta.y
                         if (overDeck(cx, cy)) { vm.returnToDeck(c.card); true } else {
-                            val (x, y) = place(cx, cy)
+                            val (x, y) = place(cx, cy, latest.turned)
                             val moved = x != latest.x || y != latest.y
                             vm.move(c.card, x, y)
                             moved
