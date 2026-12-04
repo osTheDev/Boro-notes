@@ -278,7 +278,7 @@ data class TarotMat(
     val reversals: Boolean = true,
     /** Cards come off the deck face up. */
     val dealFaceUp: Boolean = false,
-    /** Dropped cards line up on a half-card grid (easier to make tidy spreads with a finger). */
+    /** Dropped cards line up on a quarter-card grid (easier to make tidy spreads with a finger). */
     val snap: Boolean = true,
 ) {
     fun find(card: Int) = placed.firstOrNull { it.card == card }
