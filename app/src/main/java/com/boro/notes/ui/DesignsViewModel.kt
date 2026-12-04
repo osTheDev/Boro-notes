@@ -15,6 +15,9 @@ import com.boro.notes.garment.Garment
 import com.boro.notes.garment.GarmentKind
 import com.boro.notes.garment.GarmentSide
 import com.boro.notes.garment.Garments
+import com.boro.notes.garment.Fit
+import com.boro.notes.garment.Profile
+import com.boro.notes.garment.Profiles
 import com.boro.notes.sketch.DrawOptions
 import com.boro.notes.sketch.Edits
 import com.boro.notes.sketch.FillPattern
@@ -68,6 +71,23 @@ data class SketchState(
     val stamp: Stamp = Stamp.RIVET,
 )
 
+/** Where your measurement profiles are kept (SharedPreferences on the phone, memory in tests). */
+interface ProfileStore {
+    fun load(): String?
+    fun save(json: String)
+}
+
+class PrefsProfileStore(context: android.content.Context) : ProfileStore {
+    private val prefs = context.getSharedPreferences("measurements", android.content.Context.MODE_PRIVATE)
+    override fun load(): String? = prefs.getString("profiles", null)
+    override fun save(json: String) { prefs.edit().putString("profiles", json).apply() }
+}
+
+class InMemoryProfileStore(var saved: String? = null) : ProfileStore {
+    override fun load(): String? = saved
+    override fun save(json: String) { saved = json }
+}
+
 /** A preset garment open in the garment editor (see [Garments]). */
 data class GarmentDraft(
     val id: Long,
@@ -95,7 +115,61 @@ class DesignsViewModel(
     private val designs: DesignRepository,
     private val notes: NoteRepository,
     private val savedState: SavedStateHandle,
+    private val profileStore: ProfileStore = InMemoryProfileStore(),
 ) : ViewModel() {
+
+    private val _profiles = MutableStateFlow(Profiles.decode(profileStore.load()))
+    /** Your measurement profiles; the first is used for new garments. */
+    val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
+
+    private val _measurements = MutableStateFlow<String?>(null)
+    /** The profile open in the measurements screen, if it's showing. */
+    val measurements: StateFlow<String?> = _measurements.asStateFlow()
+
+    /** Opens the measurements screen on [id], or the first profile (making one if there are none). */
+    fun openMeasurements(id: String? = null) {
+        val target = id ?: _profiles.value.firstOrNull()?.id ?: addProfile()
+        _measurements.value = target
+    }
+
+    fun closeMeasurements() { _measurements.value = null }
+
+    /** A new profile; returns its id. */
+    fun addProfile(): String {
+        val list = _profiles.value
+        val id = "m" + ((list.mapNotNull { it.id.removePrefix("m").toIntOrNull() }.maxOrNull() ?: 0) + 1)
+        val p = Profile(id, if (list.isEmpty()) "Me" else "Profile ${list.size + 1}")
+        saveProfiles(list + p)
+        if (_measurements.value != null) _measurements.value = id
+        return id
+    }
+
+    fun updateProfile(p: Profile) {
+        saveProfiles(_profiles.value.map { if (it.id == p.id) p else it })
+        // A garment cut from this profile follows the new numbers.
+        _garment.value?.takeIf { it.garment.profileId == p.id }?.let { d ->
+            _garment.value = d.copy(garment = Garments.applyProfile(d.garment, p))
+            scheduleSave()
+        }
+    }
+
+    fun deleteProfile(id: String) {
+        val rest = _profiles.value.filterNot { it.id == id }
+        saveProfiles(rest)
+        if (_measurements.value == id) _measurements.value = rest.firstOrNull()?.id
+    }
+
+    /** Makes [id] the profile new garments use (first in the list). */
+    fun makeDefaultProfile(id: String) {
+        val list = _profiles.value
+        val p = list.firstOrNull { it.id == id } ?: return
+        saveProfiles(listOf(p) + (list - p))
+    }
+
+    private fun saveProfiles(list: List<Profile>) {
+        _profiles.value = list
+        profileStore.save(Profiles.encode(list))
+    }
 
     /** null shows every stage. */
     val stageFilter: StateFlow<Stage?> = savedState.getStateFlow<Stage?>(KEY_FILTER, null)
@@ -140,12 +214,13 @@ class DesignsViewModel(
         }
     }
 
-    /** Starts a preset garment: locked lines, reshaped with handles. */
-    fun createGarment(kind: GarmentKind) {
+    /** Starts a garment generated from your first profile (or standard sizes): the base is locked. */
+    fun createGarment(kind: GarmentKind, fit: Fit = kind.fits.first()) {
         leaveCurrent()
+        val g = Garments.create(kind, fit, _profiles.value.firstOrNull())
         viewModelScope.launch {
             val id = designs.create()
-            designs.update(id) { it.copy(name = kind.label, shapes = Garments.encode(Garments.preset(kind))) }
+            designs.update(id) { it.copy(name = Garments.name(kind, g.fit), shapes = Garments.encode(g)) }
             load(id)
         }
     }
@@ -616,7 +691,9 @@ class DesignsViewModel(
         redoStack.clear()
         garmentUndo.clear()
         garmentRedo.clear()
-        val g = if (Garments.isGarment(design.shapes)) Garments.decode(design.shapes) else null
+        val decoded = if (Garments.isGarment(design.shapes)) Garments.decode(design.shapes) else null
+        // Follow the profile if it was re-measured since.
+        val g = decoded?.let { gg -> _profiles.value.firstOrNull { it.id == gg.profileId }?.takeIf { it.body != gg.body }?.let { Garments.applyProfile(gg, it) } ?: gg }
         if (g != null) {
             _sketch.value = null
             _garment.value = GarmentDraft(design.id, design.name, design.stage, design.noteId, g)
@@ -686,9 +763,9 @@ class DesignsViewModel(
         private const val KEY_OPEN_ID = "designOpenId"
         private const val KEY_FILTER = "designStageFilter"
 
-        fun factory(designs: DesignRepository, notes: NoteRepository): ViewModelProvider.Factory =
+        fun factory(designs: DesignRepository, notes: NoteRepository, profiles: ProfileStore = InMemoryProfileStore()): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { DesignsViewModel(designs, notes, createSavedStateHandle()) }
+                initializer { DesignsViewModel(designs, notes, createSavedStateHandle(), profiles) }
             }
     }
 }

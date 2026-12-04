@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Inventory2
@@ -75,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +119,7 @@ enum class StudioTab(val label: String, val icon: androidx.compose.ui.graphics.v
 fun designsEditorOpen(designsVm: DesignsViewModel, projectsVm: ProjectsViewModel, ideasVm: IdeasViewModel): Boolean =
     designsVm.sketch.collectAsStateWithLifecycle().value != null ||
         designsVm.garment.collectAsStateWithLifecycle().value != null ||
+        designsVm.measurements.collectAsStateWithLifecycle().value != null ||
         projectsVm.open.collectAsStateWithLifecycle().value != null ||
         ideasVm.open.collectAsStateWithLifecycle().value != null
 
@@ -133,6 +138,7 @@ fun DesignsScreen(
 ) {
     val sketch by designsVm.sketch.collectAsStateWithLifecycle()
     val garment by designsVm.garment.collectAsStateWithLifecycle()
+    val measuring by designsVm.measurements.collectAsStateWithLifecycle()
     val project by projectsVm.open.collectAsStateWithLifecycle()
     val idea by ideasVm.open.collectAsStateWithLifecycle()
     val designs by designsVm.all.collectAsStateWithLifecycle()
@@ -148,6 +154,10 @@ fun DesignsScreen(
     val currentIdea = idea
     val currentProject = project
     when {
+        measuring != null -> {
+            BackHandler { designsVm.closeMeasurements() }
+            MeasurementsScreen(designsVm)
+        }
         currentGarment != null -> {
             BackHandler { designsVm.close() }
             GarmentEditor(currentGarment, designsVm)
@@ -242,45 +252,83 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
                 }
             }
         }
-        NewDesignFab(vm, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp))
+        NewDesignFab(vm)
     }
 }
 
+/** One spoke of the + wheel. */
+private data class WheelItem(val tag: String, val label: String, val garment: com.boro.notes.garment.Garment?, val action: () -> Unit)
+
+/**
+ * The + button fans out a wheel of garments so you see them at a glance: tap one to open it on the
+ * canvas, generated from your measurements. Freeform shapes and Measurements sit on the inner ring.
+ */
 @Composable
-private fun NewDesignFab(vm: DesignsViewModel, modifier: Modifier = Modifier) {
-    var picking by remember { mutableStateOf(false) }
-    FloatingActionButton(onClick = { picking = true }, modifier = modifier.testTag(TAG_NEW_DESIGN)) {
-        Icon(Icons.Filled.Add, contentDescription = "New design")
+private fun NewDesignFab(vm: DesignsViewModel) {
+    var fanned by remember { mutableStateOf(false) }
+    var freeform by remember { mutableStateOf(false) }
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val cs = MaterialTheme.colorScheme
+    val garments = remember(profiles) {
+        com.boro.notes.garment.GarmentKind.entries.flatMap { kind ->
+            kind.fits.map { fit ->
+                WheelItem("wheel-${kind.name}-${fit.name}", com.boro.notes.garment.Garments.name(kind, fit),
+                    com.boro.notes.garment.Garments.create(kind, fit, profiles.firstOrNull())) { vm.createGarment(kind, fit) }
+            }
+        }
     }
-    if (picking) {
+    val inner = listOf(
+        WheelItem("wheel-freeform", "Freeform", null) { freeform = true },
+        WheelItem("wheel-measurements", "Measurements", null) { vm.openMeasurements() },
+    )
+    Box(Modifier.fillMaxSize()) {
+        if (fanned) {
+            Box(Modifier.fillMaxSize().background(cs.scrim.copy(alpha = 0.45f)).clickable { fanned = false }.testTag("wheel-scrim"))
+        }
+        val corner = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp)
+        run {
+            if (fanned) {
+                fun place(items: List<WheelItem>, radius: Float, from: Float, to: Float) = items.mapIndexed { i, item ->
+                    val a = if (items.size == 1) from else from + (to - from) * i / (items.size - 1)
+                    val rad = Math.toRadians(a.toDouble())
+                    Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
+                }
+                (place(garments, 215f, 180f, 270f) + place(inner, 100f, 195f, 255f)).forEach { (item, dx, dy) ->
+                    // Centred on the + button's centre, then pushed out along its spoke.
+                    Column(
+                        corner.offset((dx + 10f).dp, (dy + 18f).dp).width(76.dp).height(92.dp)
+                            .clip(RoundedCornerShape(16.dp)).clickable { fanned = false; item.action() }.testTag(item.tag),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.size(60.dp).clip(CircleShape).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                            if (item.garment != null) GarmentPreview(item.garment, Modifier.size(48.dp), ink = cs.onSurface)
+                            else Icon(if (item.tag == "wheel-freeform") Icons.Filled.Brush else Icons.Filled.Straighten, null, tint = cs.onSurface)
+                        }
+                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = Color.White, textAlign = TextAlign.Center, maxLines = 2)
+                    }
+                }
+            }
+            FloatingActionButton(onClick = { fanned = !fanned }, modifier = corner.testTag(TAG_NEW_DESIGN)) {
+                Icon(if (fanned) Icons.Filled.Close else Icons.Filled.Add, contentDescription = "New design")
+            }
+        }
+    }
+    if (freeform) {
         AlertDialog(
-            onDismissRequest = { picking = false },
-            title = { Text("Start from") },
+            onDismissRequest = { freeform = false },
+            title = { Text("Freeform shapes") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("Garments", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    GARMENT_PRESETS.forEach { kind ->
-                        TextButton(
-                            onClick = { picking = false; vm.createGarment(kind) },
-                            modifier = Modifier.fillMaxWidth().testTag("garment-preset-${kind.name}"),
-                        ) { Text(kind.label, modifier = Modifier.fillMaxWidth()) }
-                    }
-                    Text(
-                        "Front and back, locked lines you reshape with handles. More garments coming.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("Freeform", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Preset.entries.forEach { preset ->
                         TextButton(
-                            onClick = { picking = false; vm.createDesign(preset) },
+                            onClick = { freeform = false; vm.createDesign(preset) },
                             modifier = Modifier.fillMaxWidth().testTag("$TAG_PRESET_PREFIX${preset.name}"),
                         ) { Text(preset.label, modifier = Modifier.fillMaxWidth()) }
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { freeform = false }) { Text("Cancel") } },
         )
     }
 }

@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
             val look by app.look.settings.collectAsStateWithLifecycle()
             BoroTheme(look) {
                 val notesVm: NotesViewModel = viewModel(factory = NotesViewModel.factory(app.repository))
-                val designsVm: DesignsViewModel = viewModel(factory = DesignsViewModel.factory(app.designs, app.repository))
+                val designsVm: DesignsViewModel = viewModel(factory = DesignsViewModel.factory(app.designs, app.repository, com.boro.notes.ui.PrefsProfileStore(app)))
                 val tasksVm: TasksViewModel = viewModel(factory = TasksViewModel.factory(app.tasks))
                 val journalVm: JournalViewModel = viewModel(factory = JournalViewModel.factory(app.journals))
                 val trashVm: TrashViewModel = viewModel(factory = TrashViewModel.factory(app.repository, app.designs, app.journals, app.projects, app.ideas))

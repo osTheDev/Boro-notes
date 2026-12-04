@@ -5,41 +5,89 @@ import com.boro.notes.studio.Pad
 import com.boro.notes.studio.PadStroke
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /*
- * The Designs engine: preset garments drawn from a handful of measurements (inches, flat), so the
- * preset lines can't be deleted or knocked loose, only reshaped with handles. Your own lines and
- * fills sit on top, per side (front and back share one silhouette). Plain Kotlin, tested in
- * GarmentTest.
+ * The Designs engine: a blueprint garment generated from your body measurements and a fit, drawn
+ * flat in inches (x = 0 is the centre front, y = 0 the top of the waistband). The base is locked:
+ * it only changes through typed sizes. Pieces (patches, panels, knees, sashiko) sit on top as
+ * layers (see Pieces.kt). Plain Kotlin, tested in GarmentTest.
  */
 
 @Serializable
 enum class GarmentKind(val label: String) {
-    JEAN("Base jean"),
-    CARPENTER("Base carpenter"),
+    JEAN("Jeans"),
+    CARPENTER("Carpenter"),
+    ;
+
+    val fits: List<Fit> get() = if (this == JEAN) listOf(Fit.SLIM, Fit.STRAIGHT, Fit.WIDE) else listOf(Fit.BASIC)
 }
+
+@Serializable
+enum class Fit(val label: String) { SLIM("Slim"), STRAIGHT("Straight"), WIDE("Wide"), BASIC("Basic") }
 
 @Serializable
 enum class GarmentSide(val label: String) { FRONT("Front"), BACK("Back") }
 
 @Serializable
-enum class Units(val label: String, val perInch: Float) { IN("in", 1f), CM("cm", 2.54f) }
+enum class Units(val label: String, val perInch: Float, val step: Float) { IN("in", 1f, 0.25f), CM("cm", 2.54f, 0.5f) }
 
-/** A point added to a seam to flare or nip it: [dx] inches out from where the seam would run at [y]. */
-@Serializable
-data class Flare(val y: Float, val dx: Float = 0f, val inseam: Boolean = false)
+/** One body measurement a profile holds: [default] inches, and how to take it on yourself. */
+data class BodyField(val key: String, val label: String, val default: Float, val tip: String, val group: String)
 
-/** One leg, as flat widths in inches. */
+object Body {
+    const val LOWER = "Lower body"
+    const val LANDMARKS = "Landmarks (from your waist, down)"
+    const val UPPER = "Upper body"
+
+    val FIELDS = listOf(
+        BodyField("waist", "Waist", 32f, "Round your waist where your jeans sit, tape snug but not tight.", LOWER),
+        BodyField("highHip", "High hip", 36f, "Round the top of your hip bones, about 4 in below the waist.", LOWER),
+        BodyField("seat", "Seat", 39f, "Round the fullest part of your seat, feet together.", LOWER),
+        BodyField("thigh", "Thigh", 23f, "Round one thigh at its fullest, just below the crotch.", LOWER),
+        BodyField("knee", "Knee", 15f, "Round one knee, standing straight.", LOWER),
+        BodyField("calf", "Calf", 15f, "Round one calf at its fullest.", LOWER),
+        BodyField("ankle", "Ankle", 9.5f, "Round the ankle bone.", LOWER),
+        BodyField("frontRise", "Front rise", 10.5f, "On jeans that fit: crotch seam to the top of the front waistband.", LOWER),
+        BodyField("backRise", "Back rise", 15f, "On jeans that fit: crotch seam to the top of the back waistband.", LOWER),
+        BodyField("inseam", "Inseam", 32f, "Crotch to where you want the hem, down the inside leg.", LOWER),
+        BodyField("outseam", "Outseam", 42f, "Waist to where you want the hem, down the outside leg.", LOWER),
+        BodyField("toHip", "Waist to hip line", 4f, "Down the side from your waist to the top of your hip bone.", LANDMARKS),
+        BodyField("toSeat", "Waist to seat line", 8f, "Down the side from your waist to the fullest part of your seat.", LANDMARKS),
+        BodyField("toKnee", "Waist to knee", 22.5f, "Down the side from your waist to the middle of your knee cap.", LANDMARKS),
+        BodyField("neck", "Neck", 15.5f, "Round the base of your neck.", UPPER),
+        BodyField("chest", "Chest", 40f, "Round the fullest part of your chest, under the arms.", UPPER),
+        BodyField("shoulder", "Shoulder width", 18f, "Across your back from one shoulder point to the other.", UPPER),
+        BodyField("backLength", "Back length", 18f, "From the bone at the base of your neck down to your waist.", UPPER),
+        BodyField("armLength", "Arm length", 25f, "Shoulder point, over a slightly bent elbow, to the wrist bone.", UPPER),
+        BodyField("bicep", "Bicep", 13f, "Round the fullest part of your upper arm.", UPPER),
+        BodyField("wrist", "Wrist", 7f, "Round the wrist bone.", UPPER),
+    )
+
+    fun get(body: Map<String, Float>, key: String): Float = body[key] ?: FIELDS.first { it.key == key }.default
+}
+
+/** A saved set of your measurements (inches), also kept as a reference card. */
 @Serializable
-data class Leg(
-    val thigh: Float = 10.5f,
-    val knee: Float = 8.25f,
-    val hem: Float = 7.75f,
-    val flares: List<Flare> = emptyList(),
+data class Profile(
+    val id: String,
+    val name: String = "Me",
+    val body: Map<String, Float> = emptyMap(),
+    val notes: String = "",
+    /** Epoch millis of the last time you measured. */
+    val measuredAt: Long? = null,
+    val units: Units = Units.IN,
 )
+
+object Profiles {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    fun encode(list: List<Profile>): String = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Profile.serializer()), list)
+    fun decode(s: String?): List<Profile> = if (s.isNullOrBlank()) emptyList() else runCatching {
+        json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Profile.serializer()), s)
+    }.getOrDefault(emptyList())
+}
 
 @Serializable
 data class Features(
@@ -50,73 +98,81 @@ data class Features(
     val rivets: Boolean = true,
     val hammerLoop: Boolean = false,
     val rulePocket: Boolean = false,
-    val doubleKnee: Boolean = false,
 )
 
-/** A line you drew: x,y pairs in inches. */
-@Serializable
-data class UserLine(
-    val points: List<Float>,
-    val color: Long = 0xFF2B2B2B,
-    val width: Float = 3f,
-    val stitch: Boolean = false,
-    val closed: Boolean = false,
-) {
-    fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
-}
-
-/** A fill: the panel around ([x], [y]) is filled with [fabric] (an index into FABRICS), and follows reshaping. */
+/** A fill on the base: the panel around ([x], [y]) is filled with [fabric] (an index into FABRICS). */
 @Serializable
 data class FillSeed(val x: Float, val y: Float, val fabric: Int)
 
+/** What sits on one side of the garment: base fills and the pieces, bottom layer first. */
 @Serializable
-data class SideArt(val lines: List<UserLine> = emptyList(), val fills: List<FillSeed> = emptyList())
+data class SideArt(val fills: List<FillSeed> = emptyList(), val pieces: List<Piece> = emptyList())
 
 @Serializable
 data class Garment(
     val kind: GarmentKind = GarmentKind.JEAN,
-    /** Flat widths and lengths, inches. */
-    val waist: Float = 16f,
-    val hip: Float = 19.5f,
-    val rise: Float = 10.5f,
-    val inseam: Float = 32f,
-    /** The leg on the right of the drawing; the left mirrors it while [left] is null. */
-    val right: Leg = Leg(),
-    val left: Leg? = null,
-    /** Front pocket opening: along the waistband from the side, down the side seam, and how much it scoops (0..1). */
-    val pocketWidth: Float = 5.5f,
-    val pocketDepth: Float = 3.75f,
-    val pocketCurve: Float = 0.5f,
-    val backPocket: Float = 6f,
+    val fit: Fit = Fit.STRAIGHT,
+    /** The measurements this garment was generated from (a copy of the profile's). */
+    val body: Map<String, Float> = emptyMap(),
+    val profileId: String? = null,
+    /** Your typed changes to the generated sizes: flat inches added per [Dims] key. */
+    val tweaks: Map<String, Float> = emptyMap(),
     val features: Features = Features(),
     val front: SideArt = SideArt(),
     val back: SideArt = SideArt(),
     val units: Units = Units.IN,
 ) {
-    val mirrored get() = left == null
-    fun leftLeg(): Leg = left ?: right
     fun art(side: GarmentSide) = if (side == GarmentSide.FRONT) front else back
     fun withArt(side: GarmentSide, art: SideArt) = if (side == GarmentSide.FRONT) copy(front = art) else copy(back = art)
 }
 
-/** How a preset line is drawn. */
-enum class LineKind { OUTLINE, SEAM, STITCH }
+/** The garment's flat sizes in inches (widths are half the round measurement, like a photo of it laid flat). */
+data class Dims(
+    val waist: Float,
+    val hip: Float,
+    val rise: Float,
+    val inseam: Float,
+    val thigh: Float,
+    val knee: Float,
+    val hem: Float,
+    val pocketWidth: Float,
+    val pocketDepth: Float,
+    val backPocket: Float,
+    val pocketCurve: Float,
+    /** Body landmarks, down from the top of the waistband. */
+    val hipLine: Float,
+    val seatLine: Float,
+    val kneeLine: Float,
+) {
+    fun get(key: String): Float = when (key) {
+        "waist" -> waist; "hip" -> hip; "rise" -> rise; "inseam" -> inseam; "thigh" -> thigh; "knee" -> knee; "hem" -> hem
+        "pocketWidth" -> pocketWidth; "pocketDepth" -> pocketDepth; "backPocket" -> backPocket
+        else -> 0f
+    }
+}
 
-data class GLine(val pts: List<Pt>, val kind: LineKind, val closed: Boolean = false)
+/** A size you can type or step: [key] in [Dims]. */
+data class SizeField(val key: String, val label: String)
 
-enum class DotKind { RIVET, BUTTON }
+/** How a preset line is drawn. GUIDE is a body landmark (knee, hip, seat). */
+enum class LineKind { OUTLINE, SEAM, STITCH, GUIDE }
+
+data class GLine(val pts: List<Pt>, val kind: LineKind, val closed: Boolean = false, val label: String? = null)
+
+@Serializable
+enum class DotKind(val label: String) { RIVET("Rivet"), BUTTON("Button"), SNAP("Snap") }
 
 data class GDot(val at: Pt, val r: Float, val kind: DotKind)
-
-/** A drag handle on the drawing. */
-data class Handle(val id: String, val at: Pt, val label: String)
 
 data class GBounds(val minX: Float, val minY: Float, val maxX: Float, val maxY: Float) {
     val width get() = maxX - minX
     val height get() = maxY - minY
 }
 
-data class GarmentDrawing(val lines: List<GLine>, val dots: List<GDot>, val handles: List<Handle>, val bounds: GBounds)
+data class GarmentDrawing(val lines: List<GLine>, val dots: List<GDot>, val bounds: GBounds, val dims: Dims)
+
+/** A body landmark a piece can be placed from. */
+enum class Landmark(val label: String) { WAIST("Waist"), HIP("Hip"), SEAT("Seat"), KNEE("Knee"), HEM("Hem") }
 
 object Garments {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -131,49 +187,139 @@ object Garments {
 
     fun encode(g: Garment): String = json.encodeToString(Doc.serializer(), Doc(g))
 
-    fun preset(kind: GarmentKind): Garment = when (kind) {
-        GarmentKind.JEAN -> Garment()
-        GarmentKind.CARPENTER -> Garment(
-            kind = GarmentKind.CARPENTER,
-            waist = 16.5f, hip = 21f, rise = 11.25f, inseam = 32f,
-            right = Leg(thigh = 11.75f, knee = 10f, hem = 9.75f),
-            pocketWidth = 5.75f, pocketDepth = 4f, pocketCurve = 0.35f, backPocket = 6.75f,
-            features = Features(coinPocket = false, hammerLoop = true, rulePocket = true, doubleKnee = false),
+    fun name(kind: GarmentKind, fit: Fit) = if (kind.fits.size > 1) "${fit.label} ${kind.label.lowercase()}" else kind.label
+
+    /** A new garment generated from [profile] (or standard sizes). */
+    fun create(kind: GarmentKind, fit: Fit, profile: Profile?): Garment = Garment(
+        kind = kind,
+        fit = if (fit in kind.fits) fit else kind.fits.first(),
+        body = profile?.body ?: emptyMap(),
+        profileId = profile?.id,
+        features = if (kind == GarmentKind.CARPENTER) Features(coinPocket = false, hammerLoop = true, rulePocket = true) else Features(),
+        units = profile?.units ?: Units.IN,
+    )
+
+    val SIZES = listOf(
+        SizeField("waist", "Waist"),
+        SizeField("hip", "Seat"),
+        SizeField("rise", "Front rise"),
+        SizeField("inseam", "Inseam"),
+        SizeField("thigh", "Thigh"),
+        SizeField("knee", "Knee"),
+        SizeField("hem", "Leg opening"),
+        SizeField("pocketWidth", "Front pocket opening"),
+        SizeField("pocketDepth", "Front pocket depth"),
+        SizeField("backPocket", "Back pocket width"),
+    )
+
+    private data class Ease(val waist: Float, val seat: Float, val thigh: Float, val knee: Float, val ankle: Float, val rise: Float)
+
+    private fun ease(g: Garment) = when (g.fit) {
+        Fit.SLIM -> Ease(0.5f, 1.5f, 2f, 2.5f, 3.5f, 0f)
+        Fit.STRAIGHT -> Ease(0.5f, 2.5f, 3f, 4.5f, 6f, 0f)
+        Fit.WIDE -> Ease(0.75f, 4f, 5f, 8.5f, 11f, 0.25f)
+        Fit.BASIC -> Ease(1f, 4f, 5.5f, 7.5f, 10f, 0.5f)
+    }
+
+    /** The sizes generated from the body and fit, before your tweaks. */
+    fun generated(g: Garment): Dims {
+        fun b(k: String) = Body.get(g.body, k)
+        val e = ease(g)
+        val waist = (b("waist") + e.waist) / 2
+        val hip = max(waist + 0.5f, (b("seat") + e.seat) / 2)
+        val rise = b("frontRise") + e.rise
+        val thigh = (b("thigh") + e.thigh) / 2
+        val knee = min(thigh, (b("knee") + e.knee) / 2)
+        val hem = (b("ankle") + e.ankle) / 2
+        return Dims(
+            waist = waist, hip = hip, rise = rise, inseam = b("inseam"), thigh = thigh, knee = knee, hem = hem,
+            pocketWidth = waist * 0.34f, pocketDepth = rise * 0.36f,
+            backPocket = hip * if (g.kind == GarmentKind.CARPENTER) 0.33f else 0.31f,
+            pocketCurve = if (g.kind == GarmentKind.CARPENTER) 0.35f else 0.5f,
+            hipLine = b("toHip"), seatLine = b("toSeat"), kneeLine = b("toKnee"),
         )
+    }
+
+    /** The sizes the garment is drawn at: generated, plus your tweaks, kept sensible. */
+    fun dims(g: Garment): Dims {
+        val d = generated(g)
+        fun t(k: String) = g.tweaks[k] ?: 0f
+        val waist = (d.waist + t("waist")).coerceIn(8f, 40f)
+        val hip = (d.hip + t("hip")).coerceIn(waist, 50f)
+        val rise = (d.rise + t("rise")).coerceIn(6f, 18f)
+        val inseam = (d.inseam + t("inseam")).coerceIn(4f, 40f)
+        val thigh = (d.thigh + t("thigh")).coerceIn(4f, hip)
+        val knee = (d.knee + t("knee")).coerceIn(3f, 24f)
+        val hem = (d.hem + t("hem")).coerceIn(3f, 30f)
+        return d.copy(
+            waist = waist, hip = hip, rise = rise, inseam = inseam, thigh = thigh, knee = knee, hem = hem,
+            pocketWidth = (d.pocketWidth + t("pocketWidth")).coerceIn(2f, waist / 2 - 0.5f),
+            pocketDepth = (d.pocketDepth + t("pocketDepth")).coerceIn(1.5f, rise - BAND - 1f),
+            backPocket = (d.backPocket + t("backPocket")).coerceIn(3f, hip / 2 - 0.5f),
+            hipLine = d.hipLine.coerceIn(1f, rise - 0.5f),
+            seatLine = d.seatLine.coerceIn(2f, rise + 2f),
+            kneeLine = d.kneeLine.coerceIn(rise + 3f, rise + inseam - 3f),
+        )
+    }
+
+    /** Sets size [key] to [inches] (flat), stored as a tweak on the generated size. */
+    fun setSize(g: Garment, key: String, inches: Float): Garment {
+        val delta = inches - generated(g).get(key)
+        val tweaks = if (kotlin.math.abs(delta) < 0.01f) g.tweaks - key else g.tweaks + (key to delta)
+        return g.copy(tweaks = tweaks)
+    }
+
+    fun resetSizes(g: Garment): Garment = g.copy(tweaks = emptyMap())
+
+    /** Regenerates from a profile's (new) measurements; your tweaks and pieces stay. */
+    fun applyProfile(g: Garment, p: Profile): Garment = g.copy(body = p.body, profileId = p.id)
+
+    /** Rounds to the units' step (¼ in or ½ cm), in inches. */
+    fun snapToStep(inches: Float, units: Units): Float {
+        val v = inches * units.perInch
+        return (v / units.step).roundToInt() * units.step / units.perInch
     }
 
     // ---- Geometry ----
 
     const val BAND = 1.5f
-    private fun hipY(g: Garment) = g.rise * 0.62f
-    private fun kneeY(g: Garment) = g.rise + g.inseam * 0.45f
-    private fun hemY(g: Garment) = g.rise + g.inseam
-    private fun centre(leg: Leg) = leg.thigh / 2f + 0.15f
+    private fun kneeY(d: Dims) = d.kneeLine
+    fun hemY(d: Dims) = d.rise + d.inseam
+    private fun centre(d: Dims) = d.thigh / 2f + 0.15f
 
-    /** The right-hand outseam's guide points (before flares), top to bottom. */
-    private fun outBase(g: Garment, leg: Leg): List<Pt> {
-        val c = centre(leg)
+    fun landmarkY(d: Dims, l: Landmark): Float = when (l) {
+        Landmark.WAIST -> 0f
+        Landmark.HIP -> d.hipLine
+        Landmark.SEAT -> d.seatLine
+        Landmark.KNEE -> d.kneeLine
+        Landmark.HEM -> hemY(d)
+    }
+
+    /** The right-hand outseam's guide points, top to bottom. */
+    private fun outBase(d: Dims): List<Pt> {
+        val c = centre(d)
+        val hipY = min(d.seatLine, d.rise - 0.5f)
         return listOf(
-            Pt(g.waist / 2f, 0f),
-            Pt(g.hip / 2f, hipY(g)),
-            Pt(c + leg.thigh / 2f, g.rise + 1f),
-            Pt(c + leg.knee / 2f, kneeY(g)),
-            Pt(c + leg.hem / 2f, hemY(g)),
+            Pt(d.waist / 2f, 0f),
+            Pt(d.hip / 2f, hipY),
+            Pt(c + d.thigh / 2f, d.rise + 1f),
+            Pt(c + d.knee / 2f, kneeY(d)),
+            Pt(c + d.hem / 2f, hemY(d)),
         )
     }
 
-    private fun inBase(g: Garment, leg: Leg): List<Pt> {
-        val c = centre(leg)
+    private fun inBase(d: Dims): List<Pt> {
+        val c = centre(d)
         return listOf(
-            Pt(0f, g.rise),
-            Pt(c - leg.thigh / 2f, g.rise + 1f),
-            Pt(c - leg.knee / 2f, kneeY(g)),
-            Pt(c - leg.hem / 2f, hemY(g)),
+            Pt(0f, d.rise),
+            Pt(c - d.thigh / 2f, d.rise + 1f),
+            Pt(c - d.knee / 2f, kneeY(d)),
+            Pt(c - d.hem / 2f, hemY(d)),
         )
     }
 
-    /** x of a polyline at height [y] (linear between guide points). */
-    private fun xAt(pts: List<Pt>, y: Float): Float {
+    /** x of a polyline at height [y] (linear between points). */
+    fun xAt(pts: List<Pt>, y: Float): Float {
         if (y <= pts.first().y) return pts.first().x
         for (i in 1 until pts.size) {
             val a = pts[i - 1]
@@ -181,16 +327,6 @@ object Garments {
             if (y <= b.y) return if (b.y == a.y) b.x else a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)
         }
         return pts.last().x
-    }
-
-    /** Guide points with the leg's flares slotted in (outward = away from the leg's middle). */
-    private fun withFlares(base: List<Pt>, flares: List<Flare>, outward: Float): List<Pt> {
-        if (flares.isEmpty()) return base
-        val top = base.first().y
-        val bottom = base.last().y
-        val extra = flares.filter { it.y > top + 0.5f && it.y < bottom - 0.5f }
-            .map { Pt(xAt(base, it.y) + it.dx * outward, it.y) }
-        return (base + extra).sortedBy { it.y }
     }
 
     /** A smooth curve through [pts] (Catmull-Rom), [n] samples per span. */
@@ -215,15 +351,18 @@ object Garments {
         return out
     }
 
-    private fun mirror(pts: List<Pt>) = pts.map { Pt(-it.x, it.y) }
+    fun mirror(pts: List<Pt>) = pts.map { Pt(-it.x, it.y) }
 
-    /** The right outseam as drawn (smooth, with flares). */
-    private fun outseam(g: Garment, leg: Leg) = smooth(withFlares(outBase(g, leg), leg.flares.filter { !it.inseam }, 1f))
+    /** The right leg's outseam and inseam as drawn, top to bottom. */
+    fun outseam(d: Dims) = smooth(outBase(d))
+    fun inseamLine(d: Dims) = smooth(inBase(d))
 
-    private fun inseamLine(g: Garment, leg: Leg) = smooth(withFlares(inBase(g, leg), leg.flares.filter { it.inseam }, -1f))
-
-    /** x of the drawn right outseam at height [y]. */
-    private fun outX(g: Garment, leg: Leg, y: Float) = xAt(outseam(g, leg), y)
+    /** The leg seams a piece can snap to or follow: right out, right in, left out, left in. */
+    fun legSeams(d: Dims): List<List<Pt>> {
+        val o = outseam(d)
+        val i = inseamLine(d)
+        return listOf(o, i, mirror(o), mirror(i))
+    }
 
     private fun quad(a: Pt, c: Pt, b: Pt, n: Int = 14): List<Pt> = (0..n).map { k ->
         val t = k.toFloat() / n
@@ -233,65 +372,53 @@ object Garments {
 
     private fun rect(x0: Float, y0: Float, x1: Float, y1: Float) = listOf(Pt(x0, y0), Pt(x1, y0), Pt(x1, y1), Pt(x0, y1))
 
-    /** Front pocket opening on the right: from the waistband to the side seam, scooped by [Garment.pocketCurve]. */
-    private fun pocketPoints(g: Garment, leg: Leg = g.right): Triple<Pt, Pt, Pt> {
-        val sideTop = outX(g, leg, BAND)
-        val a = Pt(sideTop - g.pocketWidth, BAND)
-        val by = BAND + g.pocketDepth
-        val b = Pt(outX(g, leg, by), by)
+    /** Front pocket opening on the right: from the waistband to the side seam. */
+    private fun pocketPoints(d: Dims, out: List<Pt>): Triple<Pt, Pt, Pt> {
+        val sideTop = xAt(out, BAND)
+        val a = Pt(sideTop - d.pocketWidth, BAND)
+        val by = BAND + d.pocketDepth
+        val b = Pt(xAt(out, by), by)
         val corner = Pt(sideTop, BAND)
         val mid = Pt((a.x + b.x) / 2, (a.y + b.y) / 2)
-        val ctrl = Pt(mid.x + (mid.x - corner.x) * g.pocketCurve, mid.y + (mid.y - corner.y) * g.pocketCurve)
+        val ctrl = Pt(mid.x + (mid.x - corner.x) * d.pocketCurve, mid.y + (mid.y - corner.y) * d.pocketCurve)
         return Triple(a, ctrl, b)
     }
 
-    private fun backPocketTop(g: Garment) = if (g.features.yoke) 5.4f else 4f
-
+    /** The locked base: silhouette, seams, topstitching, hardware and body landmark guides. */
     fun draw(g: Garment, side: GarmentSide): GarmentDrawing {
+        val d = dims(g)
         val lines = ArrayList<GLine>()
         val dots = ArrayList<GDot>()
-        val handles = ArrayList<Handle>()
-        val r = g.right
-        val l = g.leftLeg()
-        val outR = outseam(g, r)
-        val inR = inseamLine(g, r)
-        val outL = mirror(outseam(g, l))
-        val inL = mirror(inseamLine(g, l))
-        // The silhouette, one closed line: right side down, round the legs, left side up.
-        val outline = outR + inR.reversed() + inL + outL.reversed()
-        lines += GLine(outline, LineKind.OUTLINE, closed = true)
-        // Waistband.
-        val bandR = outX(g, r, BAND)
-        val bandL = -outX(g, l, BAND)
+        val outR = outseam(d)
+        val inR = inseamLine(d)
+        val outL = mirror(outR)
+        val inL = mirror(inR)
+        lines += GLine(outR + inR.reversed() + inL + outL.reversed(), LineKind.OUTLINE, closed = true)
+        val bandR = xAt(outR, BAND)
+        val bandL = -bandR
         lines += GLine(listOf(Pt(bandL, BAND), Pt(bandR, BAND)), LineKind.SEAM)
         lines += GLine(listOf(Pt(bandL + 0.1f, BAND - 0.2f), Pt(bandR - 0.1f, BAND - 0.2f)), LineKind.STITCH)
-        lines += GLine(listOf(Pt(-g.waist / 2 + 0.1f, 0.2f), Pt(g.waist / 2 - 0.1f, 0.2f)), LineKind.STITCH)
-        // Hems.
-        val hy = hemY(g) - 0.75f
+        lines += GLine(listOf(Pt(-d.waist / 2 + 0.1f, 0.2f), Pt(d.waist / 2 - 0.1f, 0.2f)), LineKind.STITCH)
+        val hy = hemY(d) - 0.75f
         lines += GLine(listOf(Pt(xAt(inR, hy), hy), Pt(xAt(outR, hy), hy)), LineKind.STITCH)
         lines += GLine(listOf(Pt(xAt(outL, hy), hy), Pt(xAt(inL, hy), hy)), LineKind.STITCH)
-        // Centre seam.
-        lines += GLine(listOf(Pt(0f, BAND), Pt(0f, g.rise)), LineKind.SEAM)
+        lines += GLine(listOf(Pt(0f, BAND), Pt(0f, d.rise)), LineKind.SEAM)
         if (g.features.beltLoops) {
-            val xs = if (side == GarmentSide.FRONT) listOf(bandR - 0.6f, 2.6f, -2.6f, bandL + 0.6f) else listOf(bandR - 0.4f, g.waist / 4f, 0f, -g.waist / 4f, bandL + 0.4f)
+            val xs = if (side == GarmentSide.FRONT) listOf(bandR - 0.6f, 2.6f, -2.6f, bandL + 0.6f) else listOf(bandR - 0.4f, d.waist / 4f, 0f, -d.waist / 4f, bandL + 0.4f)
             xs.forEach { x -> lines += GLine(rect(x - 0.25f, -0.15f, x + 0.25f, BAND + 0.25f), LineKind.SEAM, closed = true) }
         }
         if (side == GarmentSide.FRONT) {
-            // Fly and button.
-            lines += GLine(smooth(listOf(Pt(1.6f, BAND), Pt(1.6f, g.rise - 3.2f), Pt(1.15f, g.rise - 2f), Pt(0f, g.rise - 1.4f))), LineKind.STITCH)
+            lines += GLine(smooth(listOf(Pt(1.6f, BAND), Pt(1.6f, d.rise - 3.2f), Pt(1.15f, d.rise - 2f), Pt(0f, d.rise - 1.4f))), LineKind.STITCH)
             dots += GDot(Pt(0f, BAND / 2), 0.35f, DotKind.BUTTON)
-            // Front pockets, mirrored.
-            val (a, c, b) = pocketPoints(g)
+            val (a, c, b) = pocketPoints(d, outR)
             val pocketR = quad(a, c, b)
-            val (la, lc, lb) = pocketPoints(g, l)
-            val pocketL = mirror(quad(la, lc, lb))
+            val pocketL = mirror(pocketR)
             lines += GLine(pocketR, LineKind.SEAM)
             lines += GLine(pocketL, LineKind.SEAM)
             if (g.features.rivets) {
                 listOf(a, b, pocketL.first(), pocketL.last()).forEach { dots += GDot(Pt(it.x + if (it.x > 0) -0.25f else 0.25f, it.y + 0.25f), 0.17f, DotKind.RIVET) }
             }
             if (g.features.coinPocket) {
-                // On the wearer's right, which is the left of a front view.
                 val x0 = bandL + 0.7f
                 val coin = rect(x0, BAND + 0.2f, x0 + 2.8f, BAND + 3.3f)
                 lines += GLine(listOf(coin[0], coin[3], coin[2], coin[1]), LineKind.SEAM)
@@ -301,35 +428,27 @@ object Garments {
                 }
             }
             if (g.features.rulePocket) {
-                // Long rule pocket down the right leg's side seam.
-                val y0 = g.rise + 1.2f
+                val y0 = d.rise + 1.2f
                 val y1 = y0 + 7.5f
                 val x0 = xAt(outR, y0) - 2.8f
                 lines += GLine(listOf(Pt(xAt(outR, y0), y0), Pt(x0, y0), Pt(x0 + 0.2f, y1), Pt(xAt(outR, y1), y1)), LineKind.SEAM)
             }
             if (g.features.hammerLoop) {
-                // Hammer loop hanging off the left leg's side seam.
-                val y0 = g.rise - 0.5f
-                val y1 = g.rise + 3.5f
+                val y0 = d.rise - 0.5f
+                val y1 = d.rise + 3.5f
                 val x = xAt(outL, y0)
                 lines += GLine(listOf(Pt(x, y0), Pt(x + 1.1f, y0), Pt(xAt(outL, y1) + 1.1f, y1), Pt(xAt(outL, y1), y1)), LineKind.SEAM)
             }
-            if (g.features.doubleKnee) doubleKnee(g, outR, inR, outL, inL, lines)
-            // Handles: silhouette, pocket.
-            handles += Handle("pocket-width", a, "Pocket opening")
-            handles += Handle("pocket-depth", b, "Pocket depth")
-            handles += Handle("pocket-curve", quad(a, c, b)[7], "Pocket curve")
         } else {
-            // Back: yoke, back pockets.
             if (g.features.yoke) {
                 lines += GLine(listOf(Pt(xAt(outL, 3f), 3f), Pt(0f, 4.5f), Pt(xAt(outR, 3f), 3f)), LineKind.SEAM)
                 lines += GLine(listOf(Pt(xAt(outL, 3.3f) + 0.1f, 3.3f), Pt(0f, 4.8f), Pt(xAt(outR, 3.3f) - 0.1f, 3.3f)), LineKind.STITCH)
             }
             if (g.features.backPockets) {
-                val top = backPocketTop(g)
+                val top = if (g.features.yoke) 5.4f else 4f
                 listOf(1f, -1f).forEach { s ->
-                    val cx = s * (if (s > 0) bandR else -bandL) * 0.5f
-                    val w = g.backPocket
+                    val cx = s * bandR * 0.5f
+                    val w = d.backPocket
                     val h = w * 1.1f
                     val pts = if (g.kind == GarmentKind.CARPENTER) {
                         listOf(Pt(cx - w / 2, top), Pt(cx + w / 2, top), Pt(cx + w / 2, top + h - 0.8f), Pt(cx + w / 2 - 0.8f, top + h), Pt(cx - w / 2 + 0.8f, top + h), Pt(cx - w / 2, top + h - 0.8f))
@@ -338,165 +457,29 @@ object Garments {
                     }
                     lines += GLine(pts, LineKind.SEAM, closed = true)
                     lines += GLine(listOf(Pt(cx - w / 2 + 0.15f, top + 0.6f), Pt(cx + w / 2 - 0.15f, top + 0.6f)), LineKind.STITCH)
-                    if (s > 0) handles += Handle("back-pocket", Pt(cx + w / 2, top), "Back pocket")
                 }
             }
-            if (g.features.doubleKnee) doubleKnee(g, outR, inR, outL, inL, lines)
         }
-        // Silhouette handles (both sides).
-        val cR = centre(r)
-        handles += Handle("waist", Pt(g.waist / 2, 0f), "Waist")
-        handles += Handle("hip", Pt(g.hip / 2, hipY(g)), "Hip")
-        handles += Handle("rise", Pt(0f, g.rise), "Rise")
-        handles += Handle("thigh-r", Pt(cR + r.thigh / 2, g.rise + 1f), "Thigh")
-        handles += Handle("knee-r", Pt(cR + r.knee / 2, kneeY(g)), "Knee")
-        handles += Handle("hem-r", Pt(cR + r.hem / 2, hemY(g)), "Leg opening")
-        r.flares.forEachIndexed { i, f -> handles += Handle("flare-r-$i", flarePoint(g, r, f, 1f), "Seam point") }
-        if (!g.mirrored) {
-            val cL = centre(l)
-            handles += Handle("thigh-l", Pt(-(cL + l.thigh / 2), g.rise + 1f), "Thigh")
-            handles += Handle("knee-l", Pt(-(cL + l.knee / 2), kneeY(g)), "Knee")
-            handles += Handle("hem-l", Pt(-(cL + l.hem / 2), hemY(g)), "Leg opening")
-            l.flares.forEachIndexed { i, f -> handles += Handle("flare-l-$i", flarePoint(g, l, f, -1f), "Seam point") }
+        // Body landmarks, across both legs.
+        listOf(Landmark.HIP to d.hipLine, Landmark.SEAT to d.seatLine, Landmark.KNEE to d.kneeLine).forEach { (l, y) ->
+            lines += GLine(listOf(Pt(xAt(outL, y) - 0.6f, y), Pt(xAt(outR, y) + 0.6f, y)), LineKind.GUIDE, label = l.label)
         }
-        val all = lines.flatMap { it.pts } + handles.map { it.at }
-        val bounds = GBounds(all.minOf { it.x } - 1f, all.minOf { it.y } - 1f, all.maxOf { it.x } + 1f, all.maxOf { it.y } + 1f)
-        return GarmentDrawing(lines, dots, handles, bounds)
+        val all = lines.flatMap { it.pts }
+        val bounds = GBounds(all.minOf { it.x } - 1.5f, all.minOf { it.y } - 1f, all.maxOf { it.x } + 1.5f, all.maxOf { it.y } + 1f)
+        return GarmentDrawing(lines, dots, bounds, d)
     }
 
-    private fun flarePoint(g: Garment, leg: Leg, f: Flare, sign: Float): Pt {
-        val base = if (f.inseam) inBase(g, leg) else outBase(g, leg)
-        val x = xAt(base, f.y) + f.dx * (if (f.inseam) -1f else 1f)
-        return Pt(x * sign, f.y)
-    }
+    // ---- Base fills ----
 
-    private fun doubleKnee(g: Garment, outR: List<Pt>, inR: List<Pt>, outL: List<Pt>, inL: List<Pt>, lines: MutableList<GLine>) {
-        val y0 = kneeY(g) - 5f
-        val y1 = kneeY(g) + 4f
-        listOf(y0, y1).forEach { y ->
-            lines += GLine(listOf(Pt(xAt(inR, y), y), Pt(xAt(outR, y), y)), LineKind.SEAM)
-            lines += GLine(listOf(Pt(xAt(outL, y), y), Pt(xAt(inL, y), y)), LineKind.SEAM)
-            val sy = y + if (y == y0) 0.25f else -0.25f
-            lines += GLine(listOf(Pt(xAt(inR, sy), sy), Pt(xAt(outR, sy), sy)), LineKind.STITCH)
-            lines += GLine(listOf(Pt(xAt(outL, sy), sy), Pt(xAt(inL, sy), sy)), LineKind.STITCH)
-        }
-    }
-
-    // ---- Editing ----
-
-    /** The handle within [tolerance] of [at], nearest first. */
-    fun handleAt(d: GarmentDrawing, at: Pt, tolerance: Float): Handle? =
-        d.handles.filter { it.at.dist(at) <= tolerance }.minByOrNull { it.at.dist(at) }
-
-    /** Moves handle [id] to [to], reshaping the garment. Mirrored legs change together. */
-    fun drag(g: Garment, id: String, to: Pt): Garment {
-        fun legR(change: (Leg) -> Leg) = g.copy(right = change(g.right))
-        fun legL(change: (Leg) -> Leg) = g.copy(left = change(g.leftLeg()))
-        return when {
-            id == "waist" -> g.copy(waist = (to.x * 2).coerceIn(8f, g.hip))
-            id == "hip" -> g.copy(hip = (to.x * 2).coerceIn(g.waist, 40f))
-            id == "rise" -> g.copy(rise = to.y.coerceIn(6f, 18f))
-            id == "thigh-r" -> legR { it.copy(thigh = (to.x - 0.15f).coerceIn(4f, 20f)) }
-            id == "knee-r" -> legR { it.copy(knee = (2 * (to.x - centre(it))).coerceIn(3f, 24f)) }
-            id == "hem-r" -> legR { it.copy(hem = (2 * (to.x - centre(it))).coerceIn(3f, 30f)) }.copy(inseam = (to.y - g.rise).coerceIn(4f, 40f))
-            id == "thigh-l" -> legL { it.copy(thigh = (-to.x - 0.15f).coerceIn(4f, 20f)) }
-            id == "knee-l" -> legL { it.copy(knee = (2 * (-to.x - centre(it))).coerceIn(3f, 24f)) }
-            id == "hem-l" -> legL { it.copy(hem = (2 * (-to.x - centre(it))).coerceIn(3f, 30f)) }.copy(inseam = (to.y - g.rise).coerceIn(4f, 40f))
-            id.startsWith("flare-r-") -> legR { moveFlare(g, it, id.removePrefix("flare-r-").toInt(), Pt(to.x, to.y)) }
-            id.startsWith("flare-l-") -> legL { moveFlare(g, it, id.removePrefix("flare-l-").toInt(), Pt(-to.x, to.y)) }
-            id == "pocket-width" -> g.copy(pocketWidth = (outX(g, g.right, BAND) - to.x).coerceIn(2f, g.waist / 2 - 1f))
-            id == "pocket-depth" -> g.copy(pocketDepth = (to.y - BAND).coerceIn(1.5f, g.rise - BAND - 1f))
-            id == "pocket-curve" -> {
-                val (a, _, b) = pocketPoints(g)
-                val corner = Pt(outX(g, g.right, BAND), BAND)
-                val mid = Pt((a.x + b.x) / 2, (a.y + b.y) / 2)
-                val away = mid - corner
-                val len = away.length().coerceAtLeast(0.01f)
-                // How far past the straight line, towards the body, the curve is pulled.
-                val along = ((to - mid).x * away.x + (to - mid).y * away.y) / len
-                g.copy(pocketCurve = (along / len * 2f).coerceIn(-0.6f, 1.2f))
-            }
-            id == "back-pocket" -> {
-                val bandR = outX(g, g.right, BAND)
-                g.copy(backPocket = (2 * (to.x - bandR * 0.5f)).coerceIn(3f, bandR - 0.5f))
-            }
-            else -> g
-        }
-    }
-
-    private fun moveFlare(g: Garment, leg: Leg, i: Int, to: Pt): Leg {
-        val f = leg.flares.getOrNull(i) ?: return leg
-        val base = if (f.inseam) inBase(g, leg) else outBase(g, leg)
-        val y = to.y.coerceIn(base.first().y + 0.6f, base.last().y - 0.6f)
-        val dx = (to.x - xAt(base, y)) * (if (f.inseam) -1f else 1f)
-        return leg.copy(flares = leg.flares.mapIndexed { j, o -> if (j == i) Flare(y, dx.coerceIn(-8f, 8f), f.inseam) else o })
-    }
-
-    /** Adds a point to the seam nearest [at] (within [tolerance]), for flaring or nipping it. */
-    fun addFlare(g: Garment, at: Pt, tolerance: Float): Garment? {
-        val rightSide = at.x >= 0f
-        val leg = if (rightSide) g.right else g.leftLeg()
-        val p = if (rightSide) at else Pt(-at.x, at.y)
-        val out = outseam(g, leg)
-        val inn = inseamLine(g, leg)
-        if (p.y < g.rise + 1.2f || p.y > hemY(g) - 0.8f) return null
-        val dOut = abs(xAt(out, p.y) - p.x)
-        val dIn = abs(xAt(inn, p.y) - p.x)
-        if (min(dOut, dIn) > tolerance) return null
-        val flare = Flare(p.y, 0f, inseam = dIn < dOut)
-        val updated = leg.copy(flares = leg.flares + flare)
-        return if (rightSide || g.mirrored) g.copy(right = updated) else g.copy(left = updated)
-    }
-
-    fun removeFlare(g: Garment, id: String): Garment = when {
-        id.startsWith("flare-r-") -> g.copy(right = g.right.copy(flares = g.right.flares.filterIndexed { i, _ -> i != id.removePrefix("flare-r-").toInt() }))
-        id.startsWith("flare-l-") && g.left != null -> g.copy(left = g.left.copy(flares = g.left.flares.filterIndexed { i, _ -> i != id.removePrefix("flare-l-").toInt() }))
-        else -> g
-    }
-
-    /** Unlocks the legs (the left starts as a copy of the right) or locks them back to mirror the right. */
-    fun setMirrored(g: Garment, mirrored: Boolean): Garment =
-        if (mirrored) g.copy(left = null) else g.copy(left = g.left ?: g.right)
-
-    // ---- Your lines and fills ----
-
-    /** The preset lines that bound panels (stitching doesn't split a panel). */
+    /** The lines that bound base panels: seams and outline, plus the outlines of visible pieces. */
     private fun walls(d: GarmentDrawing, art: SideArt): List<List<Pt>> =
-        d.lines.filter { it.kind != LineKind.STITCH }.map { if (it.closed) it.pts + it.pts.first() else it.pts } +
-            art.lines.filter { !it.stitch }.map { if (it.closed) it.pts() + it.pts().first() else it.pts() }
+        d.lines.filter { it.kind == LineKind.OUTLINE || it.kind == LineKind.SEAM }.map { if (it.closed) it.pts + it.pts.first() else it.pts } +
+            art.pieces.filter { !it.hidden }.flatMap { p -> Pieces.outlines(p).map { it + it.first() } }
 
-    /** Pulls the ends of a new line onto the nearest garment line within [tolerance], so it meets the seam cleanly. */
-    fun snapEnds(points: List<Pt>, g: Garment, side: GarmentSide, tolerance: Float = 0.6f): List<Pt> {
-        if (points.size < 2) return points
-        val d = draw(g, side)
-        val targets = d.lines.filter { it.kind != LineKind.STITCH }.map { if (it.closed) it.pts + it.pts.first() else it.pts } +
-            g.art(side).lines.map { it.pts() }
-        fun snap(p: Pt): Pt {
-            var best: Pt? = null
-            var bestD = tolerance
-            for (line in targets) for (i in 0 until line.size - 1) {
-                val q = nearestOnSegment(p, line[i], line[i + 1])
-                val dd = q.dist(p)
-                if (dd < bestD) { bestD = dd; best = q }
-            }
-            return best ?: p
-        }
-        return listOf(snap(points.first())) + points.subList(1, points.size - 1) + snap(points.last())
-    }
-
-    private fun nearestOnSegment(p: Pt, a: Pt, b: Pt): Pt {
-        val ab = b - a
-        val len2 = ab.x * ab.x + ab.y * ab.y
-        if (len2 == 0f) return a
-        val t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).coerceIn(0f, 1f)
-        return Pt(a.x + ab.x * t, a.y + ab.y * t)
-    }
-
-    /** The panel around [at] (the area the garment's lines and yours enclose), or null if it's open. */
+    /** The base panel around [at], or null if it's open. */
     fun panel(g: Garment, side: GarmentSide, at: Pt): List<Pt>? {
         val d = draw(g, side)
         val walls = walls(d, g.art(side))
-        // The flood fill works from the origin, so shift everything into positive space.
         val ox = d.bounds.minX
         val oy = d.bounds.minY
         val strokes = walls.filter { it.size >= 2 }.map { pts -> PadStroke(0xFF000000, 0.001f, pts.flatMap { listOf(it.x - ox, it.y - oy) }, smooth = false) }
@@ -504,7 +487,7 @@ object Garments {
         return poly.map { Pt(it.x + ox, it.y + oy) }
     }
 
-    /** The fill tool: fills the panel at [at] with [fabric], or changes the fabric of a filled one. */
+    /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
     fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int): Garment {
         val art = g.art(side)
         val existing = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
@@ -513,21 +496,11 @@ object Garments {
         return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric)))
     }
 
-    /** The eraser: takes away your lines it touches, fills it rubs inside, and seam points. Preset lines stay. */
-    fun erase(g: Garment, side: GarmentSide, path: List<Pt>, radius: Float): Garment {
-        var out = g
-        val d = draw(g, side)
-        d.handles.filter { it.id.startsWith("flare-") && path.any { p -> p.dist(it.at) < radius * 1.5f } }
-            .sortedByDescending { it.id.substringAfterLast('-').toInt() }
-            .forEach { out = removeFlare(out, it.id) }
-        val art = out.art(side)
-        val strokes = art.lines.map { PadStroke(it.color, it.width, it.points, closed = it.closed, smooth = false) }
-        val hit = Pad.touched(strokes, path, radius)
-        val lines = art.lines.filterIndexed { i, _ -> i !in hit }
-        val fills = if (hit.isNotEmpty()) art.fills else art.fills.filterNot { s ->
-            panel(out, side, Pt(s.x, s.y))?.let { poly -> path.any { Pad.contains(poly, it) } } == true
-        }
-        return out.withArt(side, art.copy(lines = lines, fills = fills))
+    /** Takes away the base fill under [at]. */
+    fun unfill(g: Garment, side: GarmentSide, at: Pt): Garment {
+        val art = g.art(side)
+        val i = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
+        return if (i < 0) g else g.withArt(side, art.copy(fills = art.fills.filterIndexed { j, _ -> j != i }))
     }
 
     // ---- Measurements ----
@@ -535,40 +508,24 @@ object Garments {
     data class Measure(val label: String, val inches: Float)
 
     fun measures(g: Garment): List<Measure> {
-        val l = g.leftLeg()
-        val legs = if (g.mirrored) listOf(
-            Measure("Thigh", g.right.thigh), Measure("Knee", g.right.knee), Measure("Leg opening", g.right.hem),
-        ) else listOf(
-            Measure("Thigh (right)", g.right.thigh), Measure("Thigh (left)", l.thigh),
-            Measure("Knee (right)", g.right.knee), Measure("Knee (left)", l.knee),
-            Measure("Leg opening (right)", g.right.hem), Measure("Leg opening (left)", l.hem),
-        )
-        return listOf(Measure("Waist", g.waist), Measure("Hip", g.hip), Measure("Front rise", g.rise), Measure("Inseam", g.inseam)) + legs +
-            listOf(Measure("Front pocket", g.pocketWidth), Measure("Back pocket", g.backPocket))
+        val d = dims(g)
+        return SIZES.map { Measure(it.label, d.get(it.key)) } +
+            listOf(Measure("Hip line (from waist)", d.hipLine), Measure("Seat line (from waist)", d.seatLine), Measure("Knee line (from waist)", d.kneeLine))
     }
 
     /** "16.0 in" or "40.6 cm". */
     fun format(inches: Float, units: Units): String = "%.1f %s".format(inches * units.perInch, units.label)
 
-    /** What a handle measures right now, for the chip shown while dragging it. */
-    fun handleMeasure(g: Garment, id: String): String? {
-        val l = g.leftLeg()
-        val v = when (id) {
-            "waist" -> g.waist
-            "hip" -> g.hip
-            "rise" -> g.rise
-            "thigh-r" -> g.right.thigh
-            "knee-r" -> g.right.knee
-            "hem-r" -> g.right.hem
-            "thigh-l" -> l.thigh
-            "knee-l" -> l.knee
-            "hem-l" -> l.hem
-            "pocket-width" -> g.pocketWidth
-            "pocket-depth" -> g.pocketDepth
-            "back-pocket" -> g.backPocket
-            else -> return null
+    /** "16" or "16¼" style number in the units (no unit label). */
+    fun number(inches: Float, units: Units): String {
+        val v = inches * units.perInch
+        return if (units == Units.IN) {
+            val q = (v * 4).roundToInt()
+            val whole = q / 4
+            val frac = when (kotlin.math.abs(q % 4)) { 1 -> "¼"; 2 -> "½"; 3 -> "¾"; else -> "" }
+            if (whole == 0 && frac.isNotEmpty()) (if (q < 0) "-" else "") + frac else "$whole$frac"
+        } else {
+            "%.1f".format(v)
         }
-        val extra = if (id.startsWith("hem")) " · inseam ${format(g.inseam, g.units)}" else ""
-        return format(v, g.units) + " flat" + extra
     }
 }

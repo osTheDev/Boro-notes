@@ -19,20 +19,38 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.AutoFixNormal
-import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Checkroom
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -40,10 +58,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,22 +83,34 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.garment.DotKind
+import com.boro.notes.garment.Features
 import com.boro.notes.garment.GBounds
 import com.boro.notes.garment.Garment
 import com.boro.notes.garment.GarmentDrawing
-import com.boro.notes.garment.GarmentKind
 import com.boro.notes.garment.GarmentSide
 import com.boro.notes.garment.Garments
+import com.boro.notes.garment.Landmark
 import com.boro.notes.garment.LineKind
+import com.boro.notes.garment.Pattern
+import com.boro.notes.garment.Piece
+import com.boro.notes.garment.PieceKind
+import com.boro.notes.garment.Pieces
+import com.boro.notes.garment.Side4
 import com.boro.notes.garment.Units
-import com.boro.notes.garment.UserLine
-import com.boro.notes.sketch.DrawOptions
-import com.boro.notes.sketch.Geometry
 import com.boro.notes.sketch.Pt
 import com.boro.notes.studio.FABRICS
 import kotlinx.coroutines.Dispatchers
@@ -88,16 +119,18 @@ import kotlinx.coroutines.withContext
 const val TAG_GARMENT_EDITOR = "garmentEditor"
 const val TAG_GARMENT_CANVAS = "garmentCanvas"
 
-private enum class GTool { SHAPE, DRAW, FILL, ERASE }
+private enum class GTool { MOVE, POINTS, HARDWARE, FILL }
 
-private val GARMENT_PEN_SIZES = listOf("Fine" to 1.5f, "Pen" to 2.5f, "Bold" to 4f)
-private val TOPSTITCH = Color(0xFFC08A1E)
-private val RIVET = Color(0xFFB5562B)
+/** Bright enough to read on the dark canvas (the app is mostly used in dark mode). */
+private val TOPSTITCH = Color(0xFFE3A93C)
+private val SASHIKO_THREAD = Color(0xFFF1ECE2)
+private val RIVET = Color(0xFFC9703F)
+private val BRASS = Color(0xFFC8A951)
 
-/** A panel's outline and its fabric, ready to draw. */
+/** A base panel's outline and its fabric, ready to draw. */
 private typealias Panel = Pair<List<Pt>, Int>
 
-/** Works out the filled panels off the main thread (they follow every reshape). */
+/** Works out the filled base panels off the main thread (they follow every size change). */
 @Composable
 private fun rememberPanels(g: Garment, side: GarmentSide): List<Panel> {
     val panels by produceState(initialValue = emptyList<Panel>(), g, side) {
@@ -108,15 +141,21 @@ private fun rememberPanels(g: Garment, side: GarmentSide): List<Panel> {
     return panels
 }
 
-/** Draws a garment side: fills, preset lines, hardware, your lines; [toPx] maps inches to the canvas. */
+/** How the garment is drawn: the colours that suit the canvas behind it. */
+private data class Inks(val line: Color, val paper: Color, val guide: Color, val select: Color)
+
+/** Draws a side: base fills and lines, landmark guides, then each piece in layer order. */
 private fun DrawScope.drawGarment(
     d: GarmentDrawing,
     art: com.boro.notes.garment.SideArt,
     panels: List<Panel>,
     scale: Float,
     origin: Offset,
-    ink: Color,
+    inks: Inks,
     lineScale: Float = 1f,
+    selected: String? = null,
+    showPoints: Boolean = false,
+    text: TextMeasurer? = null,
 ) {
     fun px(p: Pt) = Offset(origin.x + p.x * scale, origin.y + p.y * scale)
     fun path(pts: List<Pt>, closed: Boolean) = Path().apply {
@@ -125,32 +164,94 @@ private fun DrawScope.drawGarment(
         for (i in 1 until pts.size) lineTo(px(pts[i]).x, px(pts[i]).y)
         if (closed) close()
     }
-    panels.forEach { (poly, fabric) -> FABRICS.getOrNull(fabric)?.let { fillFabric(path(poly, true), it, density * 0.9f) } }
     val w = density * lineScale
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4f * w, 3f * w))
+    panels.forEach { (poly, fabric) -> FABRICS.getOrNull(fabric)?.let { fillFabric(path(poly, true), it, density * 0.9f) } }
     d.lines.forEach { l ->
         when (l.kind) {
-            LineKind.OUTLINE -> drawPath(path(l.pts, l.closed), ink, style = Stroke(2.2f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            LineKind.SEAM -> drawPath(path(l.pts, l.closed), ink, style = Stroke(1.3f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            LineKind.STITCH -> drawPath(
-                path(l.pts, l.closed), TOPSTITCH,
-                style = Stroke(1.1f * w, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f * w, 3f * w))),
-            )
+            LineKind.OUTLINE -> drawPath(path(l.pts, l.closed), inks.line, style = Stroke(2.2f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            LineKind.SEAM -> drawPath(path(l.pts, l.closed), inks.line.copy(alpha = 0.85f), style = Stroke(1.3f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            LineKind.STITCH -> drawPath(path(l.pts, l.closed), TOPSTITCH, style = Stroke(1.1f * w, cap = StrokeCap.Round, pathEffect = dash))
+            LineKind.GUIDE -> if (text != null) {
+                drawPath(path(l.pts, false), inks.guide, style = Stroke(1f * w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * w, 6f * w))))
+                l.label?.let { label ->
+                    val at = px(l.pts.last())
+                    drawText(text, label, Offset(at.x + 2f * w, at.y - 7f * w), style = TextStyle(color = inks.guide, fontSize = 10.sp))
+                }
+            }
         }
     }
-    d.dots.forEach { dot ->
-        val c = px(dot.at)
-        val r = dot.r * scale
-        if (dot.kind == DotKind.RIVET) {
+    d.dots.forEach { dot -> drawDot(px(dot.at), dot.r * scale, dot.kind, inks, w) }
+    art.pieces.filter { !it.hidden }.forEach { p ->
+        drawPiece(p, ::px, ::path, scale, inks, w, dash, selected = p.id == selected, showPoints = showPoints && p.id == selected)
+    }
+}
+
+private fun DrawScope.drawDot(c: Offset, r: Float, kind: DotKind, inks: Inks, w: Float) {
+    when (kind) {
+        DotKind.RIVET -> {
             drawCircle(RIVET, r, c)
             drawCircle(Color.Black.copy(alpha = 0.35f), r, c, style = Stroke(0.8f * w))
-        } else {
+        }
+        DotKind.SNAP -> {
+            drawCircle(BRASS, r, c)
+            drawCircle(Color.Black.copy(alpha = 0.3f), r * 0.55f, c, style = Stroke(0.8f * w))
+        }
+        DotKind.BUTTON -> {
             drawCircle(Color(0xFF8E8E8C), r, c)
-            drawCircle(ink, r, c, style = Stroke(1f * w))
+            drawCircle(inks.line, r, c, style = Stroke(1f * w))
         }
     }
-    art.lines.forEach { l ->
-        val effect = if (l.stitch) PathEffect.dashPathEffect(floatArrayOf(4f * w, 3f * w)) else null
-        drawPath(path(l.pts(), l.closed), Color(l.color), style = Stroke(l.width * w, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect))
+}
+
+private fun DrawScope.drawPiece(
+    p: Piece,
+    px: (Pt) -> Offset,
+    path: (List<Pt>, Boolean) -> Path,
+    scale: Float,
+    inks: Inks,
+    w: Float,
+    dash: PathEffect,
+    selected: Boolean,
+    showPoints: Boolean,
+) {
+    Pieces.outlines(p).forEach { pts ->
+        val outline = path(pts, true)
+        // A piece covers what's under it, like real cloth.
+        val fabric = p.fabric?.let { FABRICS.getOrNull(it) }
+        if (fabric != null) fillFabric(outline, fabric, density * 0.9f) else drawPath(outline, inks.paper)
+        if (p.pattern != Pattern.NONE) {
+            val thread = if (p.pattern.sashiko) SASHIKO_THREAD else TOPSTITCH
+            clipPath(path(Pieces.inset(pts, 0.12f), true)) {
+                Pieces.patternLines(pts, p.pattern, p.spacing).forEach { l ->
+                    drawPath(path(l, false), thread, style = Stroke(1.1f * w, cap = StrokeCap.Round, pathEffect = if (p.pattern.sashiko) null else dash))
+                }
+            }
+        }
+        val edge = Pieces.edgeFacing(pts, p.opening)
+        if (edge >= 0) {
+            // A shadow inside the edge and an extra row of stitching: a hemmed opening, not a sealed patch.
+            drawPath(path(Pieces.openingBand(pts, edge), true), Color.Black.copy(alpha = 0.38f))
+            val inner = Pieces.inset(pts, 0.6f)
+            drawPath(path(listOf(inner[edge], inner[(edge + 1) % pts.size]), false), TOPSTITCH, style = Stroke(1.1f * w, pathEffect = dash))
+        }
+        for (k in 1..p.topstitch) {
+            drawPath(path(Pieces.inset(pts, 0.14f * k), true), TOPSTITCH, style = Stroke(1.1f * w, pathEffect = dash))
+        }
+        if (p.blanket) {
+            Pieces.blanketTicks(pts).forEach { (a, b) -> drawLine(SASHIKO_THREAD, px(a), px(b), strokeWidth = 1.1f * w, cap = StrokeCap.Round) }
+        }
+        drawPath(outline, if (selected) inks.select else inks.line, style = Stroke((if (selected) 2.6f else 1.6f) * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+    Pieces.hardware(p).forEach { h ->
+        val r = when (h.kind) { DotKind.SNAP -> 0.32f; DotKind.BUTTON -> 0.3f; DotKind.RIVET -> 0.15f }
+        drawDot(px(Pt(h.x, h.y)), r * scale, h.kind, inks, w)
+    }
+    if (showPoints) {
+        p.pts().forEach { pt ->
+            drawCircle(Color.White, 7f * density, px(pt))
+            drawCircle(inks.select, 4.5f * density, px(pt))
+        }
     }
 }
 
@@ -159,17 +260,19 @@ private fun DrawScope.drawGarment(
 fun GarmentPreview(g: Garment, modifier: Modifier, ink: Color = Color(0xFF2B2B2B), side: GarmentSide = GarmentSide.FRONT) {
     val d = remember(g, side) { Garments.draw(g, side) }
     val panels = rememberPanels(g, side)
+    val paper = MaterialTheme.colorScheme.surface
     Canvas(modifier) {
         val b = d.bounds
         val scale = minOf(size.width / b.width, size.height / b.height)
         val origin = Offset((size.width - b.width * scale) / 2 - b.minX * scale, (size.height - b.height * scale) / 2 - b.minY * scale)
-        drawGarment(d, g.art(side), panels, scale, origin, ink, lineScale = 0.6f)
+        drawGarment(d, g.art(side), panels, scale, origin, Inks(ink, paper, ink.copy(alpha = 0.3f), ink), lineScale = 0.6f)
     }
 }
 
 /**
- * The garment editor: preset lines are locked and reshaped only with handles; your lines and
- * fills go on top. Tools follow the app's one-popup pattern.
+ * The blueprint editor. The base garment is generated from your measurements and locked; it
+ * changes only through typed sizes. Pieces sit on it as layers: pick one in Layers (or tap it) and
+ * only that one moves, takes points, hardware or fabric. Tools follow the app's one-popup pattern.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -177,38 +280,44 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     val cs = MaterialTheme.colorScheme
     val g = draft.garment
     val side = draft.side
-    var tool by rememberSaveable { mutableStateOf(GTool.SHAPE) }
-    var addPoints by rememberSaveable { mutableStateOf(false) }
-    var ink by rememberSaveable { mutableStateOf(INK_COLORS[0]) }
-    var penWidth by rememberSaveable { mutableStateOf(2.5f) }
-    var straighten by rememberSaveable { mutableStateOf(true) }
-    var stitch by rememberSaveable { mutableStateOf(false) }
-    var mirrorLines by rememberSaveable { mutableStateOf(true) }
-    var fabric by rememberSaveable { mutableStateOf(1) }
+    val art = g.art(side)
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    var tool by rememberSaveable { mutableStateOf(GTool.MOVE) }
+    var selectedId by rememberSaveable(side) { mutableStateOf<String?>(null) }
+    val selected = art.pieces.firstOrNull { it.id == selectedId }
+    var removePoints by rememberSaveable { mutableStateOf(false) }
+    var hardwareKind by rememberSaveable { mutableStateOf(DotKind.RIVET) }
+    var fabric by rememberSaveable { mutableStateOf(0) }
+    var clearFill by rememberSaveable { mutableStateOf(false) }
+    var landmark by rememberSaveable { mutableStateOf(Landmark.KNEE) }
     var zoom by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    var dragging by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val live = remember { mutableStateListOf<Pt>() }
+    var chip by remember { mutableStateOf<String?>(null) }
     val drawing = remember(g, side) { Garments.draw(g, side) }
     val panels = rememberPanels(g, side)
-    // The frame stays put while a handle is dragged, so the handle stays under the finger.
-    var frame by remember(draft.id) { mutableStateOf(drawing.bounds) }
-    LaunchedEffect(drawing.bounds, dragging) { if (dragging == null) frame = drawing.bounds }
+    val text = rememberTextMeasurer()
     val current by rememberUpdatedState(g)
-    val currentDrawing by rememberUpdatedState(drawing)
+    val currentSelected by rememberUpdatedState(selected)
+    val inks = Inks(line = cs.onSurface, paper = cs.surfaceContainer, guide = cs.primary.copy(alpha = 0.7f), select = cs.primary)
+    val units = g.units
+    fun updatePiece(record: Boolean = true, change: (Piece) -> Piece) {
+        val id = selectedId ?: return
+        vm.changeGarment(record) { Pieces.update(it, side, id, change) }
+    }
 
     Surface(Modifier.fillMaxSize().testTag(TAG_GARMENT_EDITOR), color = cs.surface) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = vm::close, modifier = Modifier.testTag(TAG_BACK)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 Box(Modifier.weight(1f)) {
-                    PlainField(draft.name, vm::rename, g.kind.label, MaterialTheme.typography.titleLarge, Modifier.testTag("garment-name"))
+                    PlainField(draft.name, vm::rename, Garments.name(g.kind, g.fit), MaterialTheme.typography.titleLarge, Modifier.testTag("garment-name"))
                 }
                 Box {
                     var open by remember { mutableStateOf(false) }
                     IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "More") }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenuItem(text = { Text("Measurements") }, leadingIcon = { Icon(Icons.Filled.Straighten, null) }, onClick = { open = false; vm.openMeasurements(g.profileId) })
                         DropdownMenuItem(text = { Text("Delete design") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = { open = false; confirmDelete = true })
                     }
                 }
@@ -218,53 +327,53 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     FilterChip(selected = side == s, onClick = { vm.setGarmentSide(s) }, label = { Text(s.label) }, modifier = Modifier.testTag("garment-side-${s.name}"))
                 }
                 Text(
-                    if (g.mirrored) "Legs mirrored" else "Legs unlocked",
-                    style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp),
+                    selected?.name ?: "Base (locked)",
+                    style = MaterialTheme.typography.labelLarge, color = if (selected != null) cs.primary else cs.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp).clickable { selectedId = null }.testTag("garment-selected"),
                 )
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(cs.surfaceContainerHighest.copy(alpha = 0.5f))) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(cs.surfaceContainerLowest)) {
                 val dens = LocalDensity.current
                 val wPx = with(dens) { maxWidth.toPx() }
                 val hPx = with(dens) { maxHeight.toPx() }
-                val f: GBounds = frame
+                val f: GBounds = drawing.bounds
                 val fit = minOf(wPx / f.width, hPx / f.height) * 0.94f
                 val baseOrigin = Offset((wPx - f.width * fit) / 2 - f.minX * fit, (hPx - f.height * fit) / 2 - f.minY * fit)
                 val scale = fit * zoom
                 val origin = baseOrigin * zoom + pan
                 val currentScale by rememberUpdatedState(scale)
                 val currentOrigin by rememberUpdatedState(origin)
-                val touch = with(dens) { 26.dp.toPx() }
+                val touch = with(dens) { 24.dp.toPx() }
+                val live = remember { mutableStateListOf<Pt>() }
                 Canvas(
                     Modifier
                         .fillMaxSize()
                         .testTag(TAG_GARMENT_CANVAS)
-                        .pointerInput(tool, addPoints, ink, penWidth, straighten, stitch, mirrorLines, fabric, side) {
+                        .pointerInput(tool, removePoints, hardwareKind, fabric, clearFill, side, selectedId) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 fun inches(o: Offset) = Pt((o.x - currentOrigin.x) / currentScale, (o.y - currentOrigin.y) / currentScale)
                                 down.consume()
                                 val start = inches(down.position)
                                 val tol = touch / currentScale
-                                // Handles win in the Shape tool.
-                                val handle = if (tool == GTool.SHAPE) Garments.handleAt(currentDrawing, start, tol) else null
+                                val piece = currentSelected?.takeIf { !it.locked }
+                                // What a drag does: move a point, move the piece, or pan.
+                                val vertex = if (tool == GTool.POINTS && piece != null && !removePoints) Pieces.nearestVertex(piece, start, tol) else null
+                                val onPiece = piece != null && Pieces.outlines(piece).any { com.boro.notes.studio.Pad.contains(it, start) }
+                                val mirrored = piece != null && piece.mirror && !com.boro.notes.studio.Pad.contains(piece.pts(), start)
+                                val dragsPiece = tool == GTool.MOVE && onPiece
+                                if (vertex != null || dragsPiece) vm.garmentCheckpoint()
                                 var multi = false
                                 var moved = false
-                                if (handle != null) {
-                                    dragging = handle.id
-                                    vm.garmentCheckpoint()
-                                }
-                                live.clear()
-                                if (handle == null && tool != GTool.SHAPE) live.add(start)
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressed = event.changes.filter { it.pressed }
                                     if (pressed.isEmpty()) break
-                                    if (pressed.size >= 2 && dragging == null) {
+                                    if (pressed.size >= 2 && vertex == null && !dragsPiece) {
                                         multi = true
-                                        live.clear()
                                         val c = event.calculateCentroid()
-                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 6f)
+                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 8f)
                                         val k = newZoom / zoom
                                         pan = c - (c - pan) * k + event.calculatePan()
                                         zoom = newZoom
@@ -274,66 +383,65 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     val ch = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
                                     ch.consume()
-                                    if (multi) continue
+                                    if (multi || !moved) continue
                                     val at = inches(ch.position)
                                     when {
-                                        handle != null -> vm.changeGarment(record = false) { Garments.drag(it, handle.id, at) }
-                                        tool == GTool.SHAPE -> if (moved) pan += ch.position - ch.previousPosition
-                                        else -> live.add(at)
+                                        vertex != null -> {
+                                            val pts = piece!!.pts()
+                                            val n = listOf(pts[(vertex - 1 + pts.size) % pts.size], pts[(vertex + 1) % pts.size])
+                                            val snapped = Pieces.snapPoint(at, n, current, tol * 0.7f)
+                                            updatePiece(record = false) { Pieces.movePoint(piece, vertex, snapped) }
+                                            chip = "Point · " + Garments.format(snapped.y, units) + " down from waist"
+                                        }
+                                        dragsPiece -> {
+                                            val dx = (at.x - start.x) * if (mirrored) -1f else 1f
+                                            val (sx, sy) = Pieces.snapMove(piece!!, dx, at.y - start.y, units)
+                                            val movedPiece = Pieces.move(piece, sx, sy)
+                                            updatePiece(record = false) { movedPiece }
+                                            val above = Pieces.topFrom(movedPiece, drawing.dims, Landmark.KNEE)
+                                            chip = "Top " + Garments.number(kotlin.math.abs(above), units) + " " + units.label + if (above >= 0) " above knee" else " below knee"
+                                        }
+                                        else -> pan += ch.position - ch.previousPosition
                                     }
                                 }
-                                dragging = null
-                                val pts = live.toList()
+                                chip = null
                                 live.clear()
-                                if (multi || handle != null) return@awaitEachGesture
+                                if (multi || moved) return@awaitEachGesture
+                                // A tap.
                                 when (tool) {
-                                    GTool.SHAPE -> if (!moved && addPoints) {
-                                        vm.changeGarment { Garments.addFlare(it, start, tol * 1.2f) ?: it }
+                                    GTool.MOVE -> selectedId = Pieces.pieceAt(current.art(side), start)?.id
+                                    GTool.POINTS -> if (piece != null) {
+                                        val i = Pieces.nearestVertex(piece, start, tol)
+                                        if (removePoints && i != null) updatePiece { Pieces.removePoint(it, i) }
+                                        else if (i == null) Pieces.insertPoint(piece, start, tol)?.let { np -> updatePiece { np } }
+                                    } else selectedId = Pieces.pieceAt(current.art(side), start)?.id
+                                    GTool.HARDWARE -> if (piece != null) updatePiece { Pieces.toggleHardware(it, start, hardwareKind, tol * 1.5f) }
+                                    else selectedId = Pieces.pieceAt(current.art(side), start)?.id
+                                    GTool.FILL -> when {
+                                        piece != null && onPiece -> updatePiece { it.copy(fabric = if (clearFill) null else fabric) }
+                                        clearFill -> vm.changeGarment { Garments.unfill(it, side, start) }
+                                        else -> vm.changeGarment { Garments.fill(it, side, start, fabric) }
                                     }
-                                    GTool.DRAW -> {
-                                        val line = makeLine(pts, current, side, straighten, ink, penWidth, stitch) ?: return@awaitEachGesture
-                                        vm.changeGarment { gg ->
-                                            val art = gg.art(side)
-                                            val extra = if (mirrorLines) listOf(line.copy(points = line.points.mapIndexed { i, v -> if (i % 2 == 0) -v else v })) else emptyList()
-                                            gg.withArt(side, art.copy(lines = art.lines + line + extra))
-                                        }
-                                    }
-                                    GTool.FILL -> {
-                                        val at = pts.lastOrNull() ?: start
-                                        vm.changeGarment { Garments.fill(it, side, at, fabric) }
-                                    }
-                                    GTool.ERASE -> vm.changeGarment { Garments.erase(it, side, pts, tol * 0.6f) }
                                 }
                             }
                         },
                 ) {
-                    drawGarment(drawing, g.art(side), panels, scale, origin, Color(0xFF2B2B2B))
-                    // The line being drawn, or the eraser's trail.
-                    if (live.size > 1) {
-                        val p = Path().apply {
-                            moveTo(origin.x + live[0].x * scale, origin.y + live[0].y * scale)
-                            for (i in 1 until live.size) lineTo(origin.x + live[i].x * scale, origin.y + live[i].y * scale)
-                        }
-                        val eraser = tool == GTool.ERASE
-                        drawPath(p, if (eraser) Color(0x55D32F2F) else Color(ink), style = Stroke(if (eraser) touch * 0.9f else penWidth * density, cap = StrokeCap.Round))
-                    }
-                    if (tool == GTool.SHAPE) {
-                        drawing.handles.forEach { h ->
-                            val c = Offset(origin.x + h.at.x * scale, origin.y + h.at.y * scale)
-                            val on = h.id == dragging
-                            drawCircle(Color.White, (if (on) 11f else 8f) * density, c)
-                            drawCircle(if (h.id.startsWith("flare")) Color(0xFFB3261E) else Color(0xFF2E4A7D), (if (on) 8f else 5.5f) * density, c)
-                        }
-                    }
+                    drawGarment(
+                        drawing, art, panels, scale, origin, inks,
+                        selected = selectedId, showPoints = tool == GTool.POINTS || tool == GTool.MOVE, text = text,
+                    )
                 }
-                // While dragging, what the handle measures.
-                val chip = dragging?.let { id -> Garments.handleMeasure(g, id)?.let { (drawing.handles.firstOrNull { it.id == id }?.label ?: "") + " · " + it } }
-                val hint = when {
-                    chip != null -> chip
-                    tool == GTool.SHAPE && addPoints -> "Tap a side seam or inseam to add a point, then drag it"
-                    tool == GTool.SHAPE -> "Drag a dot to reshape · pinch to zoom"
-                    tool == GTool.FILL -> "Tap inside a panel to fill it"
-                    tool == GTool.ERASE -> "Rub out your lines, fills and seam points (the garment stays)"
+                val hint = chip ?: when {
+                    selected?.locked == true -> "This layer is locked · unlock it in Layers"
+                    tool == GTool.MOVE && selected == null -> "Tap a piece to pick it · Add piece to start · pinch to zoom"
+                    tool == GTool.MOVE -> "Drag the piece · it snaps to ¼ in"
+                    tool == GTool.POINTS && selected == null -> "Pick a piece to change its points"
+                    tool == GTool.POINTS && removePoints -> "Tap a point to take it away"
+                    tool == GTool.POINTS -> "Drag a point (it squares up and snaps to seams) · tap an edge to add one"
+                    tool == GTool.HARDWARE && selected == null -> "Pick a piece, then tap its corners or edges"
+                    tool == GTool.HARDWARE -> "Tap a corner or edge to add ${hardwareKind.label.lowercase()} · tap it again to remove"
+                    tool == GTool.FILL && selected != null -> "Tap the piece to fill it"
+                    tool == GTool.FILL -> "Tap a panel of the garment to fill it"
                     else -> null
                 }
                 if (hint != null) {
@@ -345,7 +453,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 }
                 if (zoom != 1f || pan != Offset.Zero) {
                     Text(
-                        "Fit", style = MaterialTheme.typography.labelLarge, color = cs.onPrimary,
+                        "Fit view", style = MaterialTheme.typography.labelLarge, color = cs.onPrimary,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(50)).background(cs.primary)
                             .clickable { zoom = 1f; pan = Offset.Zero }.padding(horizontal = 12.dp, vertical = 6.dp).testTag("garment-fit"),
                     )
@@ -356,16 +464,143 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // Layers: add, list, the picked piece's settings.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
-                    ToolPopup(Icons.Filled.OpenWith, "Shape", "garment-shape", selected = tool == GTool.SHAPE, onSelect = { tool = GTool.SHAPE }) { _ ->
-                        ToggleRow("Legs mirror", if (g.mirrored) "Both legs change together" else "Each leg has its own handles", g.mirrored, "garment-mirror") { on ->
-                            vm.changeGarment { Garments.setMirrored(it, on) }
+                    ToolPopup(Icons.Filled.AddBox, "Add piece", "garment-add") { close ->
+                        PieceKind.entries.forEach { kind ->
+                            ActionRow(Icons.Filled.Add, kind.label, "add-${kind.name}") {
+                                close()
+                                var newId: String? = null
+                                vm.changeGarment { gg -> Pieces.add(gg, side, kind).also { newId = it.second }.first }
+                                selectedId = newId
+                                tool = GTool.MOVE
+                            }
                         }
-                        ToggleRow("Add seam points", "Tap a seam to add a point you can drag to flare or nip it", addPoints, "garment-add-points") { addPoints = it }
+                    }
+                    ToolPopup(Icons.Filled.Layers, "Layers", "garment-layers") { _ ->
+                        art.pieces.asReversed().forEach { p ->
+                            LayerRow(
+                                p, selected = p.id == selectedId, units = units,
+                                onPick = { selectedId = p.id },
+                                onHide = { vm.changeGarment { Pieces.update(it, side, p.id) { x -> x.copy(hidden = !x.hidden) } } },
+                                onLock = { vm.changeGarment { Pieces.update(it, side, p.id) { x -> x.copy(locked = !x.locked) } } },
+                                onUp = { vm.changeGarment { Pieces.reorder(it, side, p.id, 1) } },
+                                onDown = { vm.changeGarment { Pieces.reorder(it, side, p.id, -1) } },
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable { selectedId = null }
+                                .background(if (selectedId == null) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 10.dp).testTag("layer-base"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Lock, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Text("  Base · ${Garments.name(g.kind, g.fit)}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (art.pieces.isEmpty()) {
+                            Text(
+                                "No pieces on the ${side.label.lowercase()} yet. Add piece puts one on top.",
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    ToolPopup(Icons.Filled.Edit, "Piece", "garment-piece") { close ->
+                        if (selected == null) {
+                            Text(
+                                "Pick a piece first: tap it, or choose it in Layers.",
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            PieceSettings(
+                                selected, drawing.dims, units, landmark, { landmark = it },
+                                onChange = { change -> updatePiece(change = change) },
+                                onDuplicate = {
+                                    close()
+                                    var newId: String? = null
+                                    vm.changeGarment { gg -> Pieces.duplicate(gg, side, selected.id).also { newId = it.second }.first }
+                                    selectedId = newId
+                                },
+                                onDelete = {
+                                    close()
+                                    vm.changeGarment { Pieces.remove(it, side, selected.id) }
+                                    selectedId = null
+                                },
+                            )
+                        }
+                    }
+                }
+                // What a touch on the canvas does.
+                ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
+                    ToolPopup(Icons.Filled.OpenWith, "Move", "garment-move", selected = tool == GTool.MOVE, onSelect = { tool = GTool.MOVE }) { _ ->
+                        Text(
+                            "Tap a piece to pick it, then drag it. It lands on ¼ in steps; type exact spots in Piece.",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    ToolPopup(Icons.Filled.Timeline, "Points", "garment-points", selected = tool == GTool.POINTS, onSelect = { tool = GTool.POINTS }) { _ ->
+                        ToggleRow("Take points away", "Tap a point to remove it", removePoints, "garment-remove-points") { removePoints = it }
+                        Text(
+                            "Drag a point: it squares up with its neighbours (level, plumb, or square to the seam) and sits on a seam or landmark when near. Tap an edge to add a point, e.g. to angle a double knee's bottom.",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    ToolPopup(Icons.Filled.RadioButtonChecked, "Hardware", "garment-hardware", selected = tool == GTool.HARDWARE, accent = if (hardwareKind == DotKind.RIVET) RIVET else BRASS, onSelect = { tool = GTool.HARDWARE }) { close ->
+                        PopupSection("Tap a corner or edge of the piece") {
+                            ChoiceChips(DotKind.entries.map { it.label }, hardwareKind.ordinal, "hardware-kind") { hardwareKind = DotKind.entries[it]; close() }
+                        }
+                    }
+                    ToolPopup(
+                        Icons.Filled.FormatColorFill, "Fabric fill", "garment-fill", selected = tool == GTool.FILL,
+                        accent = Color(FABRICS[fabric].base), onSelect = { tool = GTool.FILL },
+                    ) { close ->
+                        PopupSection("Fabric · then tap a piece or panel") { FabricDots(fabric) { fabric = it; clearFill = false; close() } }
+                        ToggleRow("Remove fill", "Tap to take a fill away", clearFill, "garment-clear-fill") { clearFill = it }
+                    }
+                }
+                // The base garment.
+                ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
+                    ToolPopup(Icons.Filled.Checkroom, "Garment", "garment-sizes") { _ ->
+                        if (profiles.isNotEmpty()) {
+                            PopupSection("Measurements") {
+                                ChoiceChips(profiles.map { it.name.ifBlank { "Untitled" } }, profiles.indexOfFirst { it.id == g.profileId }, "garment-profile") { i ->
+                                    vm.changeGarment { Garments.applyProfile(it, profiles[i]) }
+                                }
+                            }
+                        }
+                        ActionRow(Icons.Filled.Straighten, if (profiles.isEmpty()) "Add your measurements" else "Edit measurements", "garment-edit-measurements") { vm.openMeasurements(g.profileId) }
+                        if (g.kind.fits.size > 1) {
+                            PopupSection("Fit") {
+                                ChoiceChips(g.kind.fits.map { it.label }, g.kind.fits.indexOf(g.fit), "garment-fit") { i -> vm.changeGarment { it.copy(fit = g.kind.fits[i]) } }
+                            }
+                        }
+                        PopupSection("Units") {
+                            ChoiceChips(Units.entries.map { it.label }, units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
+                        }
+                        PopupSection("Sizes, laid flat · tap a number to type it") {}
+                        Garments.SIZES.forEach { s ->
+                            NumberStepper(s.label, drawing.dims.get(s.key), units, "size-${s.key}", tweaked = g.tweaks.containsKey(s.key)) { v ->
+                                vm.changeGarment { Garments.setSize(it, s.key, v) }
+                            }
+                        }
+                        PopupSection("Landmarks, down from the waist") {
+                            Column {
+                                listOf("Hip line" to drawing.dims.hipLine, "Seat line" to drawing.dims.seatLine, "Knee line" to drawing.dims.kneeLine).forEach { (label, v) ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        Text(Garments.format(v, units), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
+                        ActionRow(Icons.Filled.RestartAlt, "Back to my measurements", "garment-reset", enabled = g.tweaks.isNotEmpty()) { vm.changeGarment { Garments.resetSizes(it) } }
                     }
                     ToolPopup(Icons.Filled.Tune, "Features", "garment-features") { _ ->
                         val ft = g.features
-                        fun set(change: (com.boro.notes.garment.Features) -> com.boro.notes.garment.Features) = vm.changeGarment { it.copy(features = change(it.features)) }
+                        fun set(change: (Features) -> Features) = vm.changeGarment { it.copy(features = change(it.features)) }
                         PopupSection("Front") {}
                         ToggleRow("Coin pocket", null, ft.coinPocket, "feature-coin") { v -> set { it.copy(coinPocket = v) } }
                         ToggleRow("Rivets", null, ft.rivets, "feature-rivets") { v -> set { it.copy(rivets = v) } }
@@ -376,47 +611,14 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         PopupSection("Workwear") {}
                         ToggleRow("Hammer loop", null, ft.hammerLoop, "feature-hammer") { v -> set { it.copy(hammerLoop = v) } }
                         ToggleRow("Rule pocket", null, ft.rulePocket, "feature-rule") { v -> set { it.copy(rulePocket = v) } }
-                        ToggleRow("Double knee", null, ft.doubleKnee, "feature-knee") { v -> set { it.copy(doubleKnee = v) } }
-                    }
-                    ToolPopup(Icons.Filled.Brush, "Draw", "garment-draw", selected = tool == GTool.DRAW, accent = Color(ink), onSelect = { tool = GTool.DRAW }) { _ ->
-                        PopupSection("Colour") { ColourDots(INK_COLORS, ink, "garment-ink") { ink = it } }
-                        PopupSection("Size") { SizeDots(GARMENT_PEN_SIZES, penWidth, Color(ink), "garment-size") { penWidth = it } }
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                        ToggleRow("Straighten", "Clean lines; ends snap onto the garment", straighten, "garment-straighten") { straighten = it }
-                        ToggleRow("Stitch line", "Dashed, like topstitching", stitch, "garment-stitch") { stitch = it }
-                        ToggleRow("Mirror", "Draw on both legs at once", mirrorLines, "garment-mirror-lines") { mirrorLines = it }
-                    }
-                    ToolPopup(
-                        Icons.Filled.FormatColorFill, "Fabric fill", "garment-fill", selected = tool == GTool.FILL,
-                        accent = Color(FABRICS[fabric].base), onSelect = { tool = GTool.FILL },
-                    ) { close ->
-                        PopupSection("Fabric · then tap a panel") { FabricDots(fabric) { fabric = it; close() } }
-                    }
-                    ToolPopup(Icons.Filled.AutoFixNormal, "Eraser", "garment-erase", selected = tool == GTool.ERASE, onSelect = { tool = GTool.ERASE }) { _ ->
                         Text(
-                            "Rubs out your own lines, fills and seam points. The garment's lines are locked.",
+                            "Double knees are a piece now: Add piece › Double knee, then shape it.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
                     }
                 }
-                ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
-                    ToolPopup(Icons.Filled.Straighten, "Measurements", "garment-measure") { _ ->
-                        PopupSection("Units") {
-                            ChoiceChips(Units.entries.map { it.label }, g.units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
-                        }
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            Garments.measures(g).forEach { m ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                                    Text(m.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Text(Garments.format(m.inches, g.units), style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                            Text("Flat widths, laid out like a photo of the garment.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                        }
-                    }
-                }
-                ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
+                ToolGroup(cs.surfaceContainerHighest, cs.onSurface) {
                     ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "garment-undo", enabled = draft.canUndo) { vm.undo() }
                     ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "garment-redo", enabled = draft.canRedo) { vm.redo() }
                 }
@@ -426,20 +628,116 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     if (confirmDelete) ConfirmDeleteDialog("this design", onConfirm = vm::deleteOpenDesign, onDismiss = { confirmDelete = false })
 }
 
-/** Turns a finger stroke (inches) into one of your lines: straightened, with its ends snapped onto the garment. */
-private fun makeLine(raw: List<Pt>, g: Garment, side: GarmentSide, straighten: Boolean, color: Long, width: Float, stitch: Boolean): UserLine? {
-    if (raw.size < 2 || Geometry.pathLength(raw) < 0.3f) return null
-    var closed = false
-    val pts: List<Pt> = if (straighten) {
-        val shape = Geometry.recognize(raw, emptyList(), DrawOptions(snapToGrid = false, straighten = true)) ?: return null
-        closed = shape.closed
-        Geometry.outline(shape)
-    } else {
-        Geometry.rdp(raw, 0.04f)
+/** One layer in the Layers popup: pick, show/hide, lock, move up/down. */
+@Composable
+private fun LayerRow(p: Piece, selected: Boolean, units: Units, onPick: () -> Unit, onHide: () -> Unit, onLock: () -> Unit, onUp: () -> Unit, onDown: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().background(if (selected) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(onClick = onPick).padding(start = 12.dp).testTag("layer-${p.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+            Text(p.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Pieces.sizeLabel(p, units) + if (p.mirror) " · both legs" else "", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        IconButton(onClick = onHide, modifier = Modifier.size(36.dp).testTag("layer-hide-${p.id}")) {
+            Icon(if (p.hidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (p.hidden) "Show" else "Hide", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onLock, modifier = Modifier.size(36.dp).testTag("layer-lock-${p.id}")) {
+            Icon(if (p.locked) Icons.Filled.Lock else Icons.Filled.LockOpen, if (p.locked) "Unlock" else "Lock", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onUp, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.ArrowUpward, "Up", modifier = Modifier.size(18.dp)) }
+        IconButton(onClick = onDown, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.ArrowDownward, "Down", modifier = Modifier.size(18.dp)) }
     }
-    val snapped = if (closed) pts else Garments.snapEnds(pts, g, side)
-    return UserLine(snapped.flatMap { listOf(it.x, it.y) }, color, width, stitch, closed)
 }
 
-/** The kinds of preset garment the New menu offers. */
-val GARMENT_PRESETS = GarmentKind.entries
+/** The picked piece's settings: placement by number, size, stitching, opening, pattern, mirror. */
+@Composable
+private fun PieceSettings(
+    p: Piece,
+    d: com.boro.notes.garment.Dims,
+    units: Units,
+    landmark: Landmark,
+    onLandmark: (Landmark) -> Unit,
+    onChange: ((Piece) -> Piece) -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val b = Pieces.bounds(p)
+    Text(p.name, style = MaterialTheme.typography.labelLarge, color = cs.primary, modifier = Modifier.padding(horizontal = 16.dp))
+    PopupSection("Place the top edge from") {
+        ChoiceChips(Landmark.entries.map { it.label }, landmark.ordinal, "piece-landmark") { onLandmark(Landmark.entries[it]) }
+    }
+    val above = Pieces.topFrom(p, d, landmark)
+    NumberStepper(if (above >= 0) "Top, above ${landmark.label.lowercase()}" else "Top, below ${landmark.label.lowercase()} (minus)", above, units, "piece-top") { v ->
+        onChange { Pieces.setTopFrom(it, d, landmark, v) }
+    }
+    NumberStepper("Height", b.height, units, "piece-height") { v -> onChange { Pieces.setHeight(it, v, d) } }
+    if (p.kind != PieceKind.KNEE) NumberStepper("Width", b.width, units, "piece-width") { v -> onChange { Pieces.setWidth(it, v) } }
+    ToggleRow("Both legs", "Mirror it onto the other leg", p.mirror, "piece-mirror") { v -> onChange { it.copy(mirror = v) } }
+    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+    PopupSection("Topstitch rows") {
+        ChoiceChips(listOf("0", "1", "2", "3"), p.topstitch, "piece-topstitch") { i -> onChange { it.copy(topstitch = i) } }
+    }
+    PopupSection("Opening (hemmed edge)") {
+        ChoiceChips(Side4.entries.map { it.label }, p.opening.ordinal, "piece-opening") { i -> onChange { it.copy(opening = Side4.entries[i]) } }
+    }
+    PopupSection("Quilting") {
+        val quilts = Pattern.entries.filter { !it.sashiko }
+        ChoiceChips(quilts.map { it.label }, quilts.indexOf(p.pattern), "piece-quilt") { i -> onChange { it.copy(pattern = quilts[i]) } }
+    }
+    PopupSection("Sashiko") {
+        val sashiko = Pattern.entries.filter { it.sashiko }
+        ChoiceChips(sashiko.map { it.label }, sashiko.indexOf(p.pattern), "piece-sashiko") { i -> onChange { it.copy(pattern = sashiko[i]) } }
+    }
+    if (p.pattern != Pattern.NONE) {
+        NumberStepper("Pattern spacing", p.spacing, units, "piece-spacing") { v -> onChange { it.copy(spacing = v.coerceIn(0.25f, 6f)) } }
+    }
+    ToggleRow("Blanket stitch edge", "Like a sashiko patch", p.blanket, "piece-blanket") { v -> onChange { it.copy(blanket = v) } }
+    if (p.hardware.isNotEmpty()) {
+        ActionRow(Icons.Filled.Delete, "Remove its hardware", "piece-clear-hardware") { onChange { it.copy(hardware = emptyList()) } }
+    }
+    ActionRow(Icons.Filled.ContentCopy, "Duplicate", "piece-duplicate", onClick = onDuplicate)
+    ActionRow(Icons.Filled.Delete, "Delete piece", "piece-delete", onClick = onDelete)
+}
+
+/** A size you set exactly: − and + by ¼ in (½ cm), or tap the number to type it. */
+@Composable
+private fun NumberStepper(label: String, inches: Float, units: Units, tag: String, tweaked: Boolean = false, onSet: (Float) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var typing by remember { mutableStateOf(false) }
+    val step = units.step / units.perInch
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label + if (tweaked) " •" else "", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 2)
+        IconButton(onClick = { onSet(Garments.snapToStep(inches - step, units)) }, modifier = Modifier.size(36.dp).testTag("$tag-minus")) { Icon(Icons.Filled.Remove, "Less") }
+        Text(
+            Garments.number(inches, units) + " " + units.label,
+            style = MaterialTheme.typography.bodyLarge, color = cs.primary,
+            modifier = Modifier.widthIn(min = 64.dp).clip(RoundedCornerShape(8.dp)).clickable { typing = true }.padding(horizontal = 6.dp, vertical = 6.dp).testTag("$tag-value"),
+        )
+        IconButton(onClick = { onSet(Garments.snapToStep(inches + step, units)) }, modifier = Modifier.size(36.dp).testTag("$tag-plus")) { Icon(Icons.Filled.Add, "More") }
+    }
+    if (typing) {
+        var text by remember { mutableStateOf("%.2f".format(inches * units.perInch).trimEnd('0').trimEnd('.')) }
+        AlertDialog(
+            onDismissRequest = { typing = false },
+            title = { Text(label) },
+            text = {
+                OutlinedTextField(
+                    text, { text = it }, singleLine = true, suffix = { Text(units.label) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.testTag("$tag-input"),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    text.replace(',', '.').toFloatOrNull()?.let { onSet(it / units.perInch) }
+                    typing = false
+                }, modifier = Modifier.testTag("$tag-ok")) { Text("Set") }
+            },
+            dismissButton = { TextButton(onClick = { typing = false }) { Text("Cancel") } },
+        )
+    }
+}
