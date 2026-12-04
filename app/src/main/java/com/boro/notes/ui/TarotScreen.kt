@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -256,7 +257,7 @@ private fun MatTools(mat: TarotMat, vm: TarotViewModel) {
                 vm.change { it.copy(cardWidth = w * 6f) }
             }
         }
-        ToggleRow("Snap to grid", "Cards line up on a half-card grid when dropped", mat.snap, "tarotSnap") { on -> vm.change { it.copy(snap = on) } }
+        ToggleRow("Snap to grid", "Cards line up on a quarter-card grid when dropped", mat.snap, "tarotSnap") { on -> vm.change { it.copy(snap = on) } }
         ActionRow(Icons.Filled.Visibility, "Turn all face up", "tarotAllUp", enabled = mat.placed.isNotEmpty()) { vm.flipAll(true); close() }
         ActionRow(Icons.Filled.VisibilityOff, "Turn all face down", "tarotAllDown", enabled = mat.placed.isNotEmpty()) { vm.flipAll(false); close() }
     }
@@ -624,15 +625,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
             val halfW = cw / 2 / matW
             val halfH = ch / 2 / matH
             if (current.snap) {
-                x = snapTo(x - startX, (cw / 2 + gap / 2) / matW) + startX
-                y = snapTo(y, (ch / 2 + gap / 2) / matH)
+                // A quarter-card grid: tidy rows without big jumps when the card is let go.
+                x = snapTo(x - startX, (cw + gap) / 4f / matW) + startX
+                y = snapTo(y, (ch + gap) / 4f / matH)
             }
             return x.coerceIn(halfW, 1f - halfW) to y.coerceIn(halfH, 1f - halfH)
         }
         fun overDeck(cx: Float, cy: Float) = kotlin.math.abs(cx - deckCx) < cw * 0.6f && kotlin.math.abs(cy - deckCy) < ch * 0.6f
 
         // The deck: a short stack of backs with the count.
-        var pileDrag by remember { mutableStateOf<Offset?>(null) }
+        var pileDrag by remember { mutableStateOf(Offset.Zero) }
+        var pulling by remember { mutableStateOf(false) }
         Box(
             Modifier
                 .offset { IntOffset(gap.roundToInt(), gap.roundToInt()) }
@@ -640,16 +643,18 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 .testTag(TAG_TAROT_DECK)
                 .pointerInput(Unit) {
                     dragAfterSlop(
-                        onStart = { if (current.deck.isNotEmpty()) pileDrag = Offset.Zero },
+                        onStart = { pileDrag = Offset.Zero; pulling = current.deck.isNotEmpty() },
                         onEnd = {
                             val o = pileDrag
-                            pileDrag = null
-                            if (o != null && !overDeck(deckCx + o.x, deckCy + o.y)) {
+                            val was = pulling
+                            pulling = false
+                            pileDrag = Offset.Zero
+                            if (was && !overDeck(deckCx + o.x, deckCy + o.y)) {
                                 val (x, y) = place(deckCx + o.x, deckCy + o.y)
                                 vm.draw(x, y)
                             }
                         },
-                        onDrag = { amount -> pileDrag = pileDrag?.plus(amount) },
+                        onDrag = { amount -> pileDrag += amount },
                     )
                 }
                 .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
@@ -698,12 +703,12 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         }
 
         // The card being pulled off the deck follows the finger until it's dropped.
-        pileDrag?.let { o ->
+        if (pulling) {
             val top = mat.deck.lastOrNull()
             if (top != null) {
                 Box(
                     Modifier
-                        .offset { IntOffset((deckCx + o.x - cw / 2).roundToInt(), (deckCy + o.y - ch / 2).roundToInt()) }
+                        .offset { IntOffset((deckCx + pileDrag.x - cw / 2).roundToInt(), (deckCy + pileDrag.y - ch / 2).roundToInt()) }
                         .size(cardW, cardH)
                         .zIndex(1000f)
                         .shadow(10.dp, CARD_SHAPE),
@@ -742,30 +747,36 @@ private fun MatCardView(
     onReturn: () -> Unit,
 ) {
     val density = LocalDensity.current
-    var drag by remember { mutableStateOf<Offset?>(null) }
+    // The finger offset is read only inside the offset lambda, so dragging re-places the card each
+    // frame without recomposing it; [dragging] changes twice per drag (lift and drop).
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    var dragging by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val drop by rememberUpdatedState(onDrop)
-    val raise by rememberUpdatedState(onRaise)
     val flip by rememberUpdatedState(onFlip)
     val reverse by rememberUpdatedState(onReverse)
     val cw = with(density) { cardW.toPx() }
     val ch = with(density) { cardH.toPx() }
-    val o = drag ?: Offset.Zero
     val rotation = (if (c.reversed) 180f else 0f) + (if (c.turned) 90f else 0f)
     Box(
         Modifier
-            .offset { IntOffset((centre.x + o.x - cw / 2).roundToInt(), (centre.y + o.y - ch / 2).roundToInt()) }
+            .offset { IntOffset((centre.x + drag.x - cw / 2).roundToInt(), (centre.y + drag.y - ch / 2).roundToInt()) }
             .size(cardW, cardH)
-            .zIndex(if (drag != null) 999f else z.toFloat())
-            .graphicsLayer { rotationZ = rotation; if (drag != null) { scaleX = 1.05f; scaleY = 1.05f } }
-            .shadow(if (drag != null) 12.dp else 3.dp, CARD_SHAPE)
+            .zIndex(if (dragging) 999f else z.toFloat())
+            .graphicsLayer { rotationZ = rotation; if (dragging) { scaleX = 1.04f; scaleY = 1.04f } }
+            .shadow(if (dragging) 12.dp else 3.dp, CARD_SHAPE)
             .testTag("matCard-${c.card}")
             .pointerInput(c.card, rotation) {
                 dragAfterSlop(
-                    onStart = { drag = Offset.Zero; raise() },
-                    onEnd = { drag?.let(drop); drag = null },
+                    onStart = { drag = Offset.Zero; dragging = true },
+                    onEnd = {
+                        val d = drag
+                        dragging = false
+                        drop(d)
+                        drag = Offset.Zero
+                    },
                     // The card is rotated; undo that so it follows the finger on screen.
-                    onDrag = { amount -> drag = (drag ?: Offset.Zero) + amount.rotate(rotation) },
+                    onDrag = { amount -> drag += amount.rotate(rotation) },
                 )
             }
             .combinedClickable(
@@ -809,21 +820,24 @@ private suspend fun PointerInputScope.dragAfterSlop(onStart: () -> Unit, onDrag:
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         var dragging = false
-        var last = down.position
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) break
             if (!dragging && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
                 dragging = true
-                last = down.position
                 onStart()
+                // Catch up with the finger: the card starts moving from where it was pressed.
+                onDrag(change.position - down.position)
+                change.consume()
+                continue
             }
             if (dragging) {
-                onDrag(change.position - last)
+                // positionChange() is measured in the element's current place, so it stays right
+                // while the element itself moves under the finger.
+                onDrag(change.positionChange())
                 change.consume()
             }
-            last = change.position
         }
         if (dragging) onEnd()
     }
