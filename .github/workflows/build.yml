@@ -3,19 +3,24 @@ name: Build and publish APK
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# A newer push to the same PR replaces the run in progress. On main, a merge waits its turn instead
+# of cancelling the build in progress, so merging several PRs in a row still ends with a release.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
@@ -50,6 +55,27 @@ jobs:
         with:
           name: boro-notes-apk
           path: boro-notes-*.apk
+
+      # Lists the failing tests (or says it didn't compile) at the top of the run page, so a red
+      # run can be read from a phone without opening the logs.
+      - name: Summarise failure
+        if: failure()
+        run: |
+          python3 - <<'EOF'
+          import glob, os, xml.etree.ElementTree as ET
+          lines = []
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              for tc in ET.parse(f).getroot().iter('testcase'):
+                  for bad in tc.findall('failure') + tc.findall('error'):
+                      msg = (bad.get('message') or '').strip().splitlines()
+                      cls = (tc.get('classname') or '').split('.')[-1]
+                      lines.append(f"- `{cls} > {tc.get('name')}`: {msg[0][:200] if msg else 'failed'}")
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              if lines:
+                  out.write(f"### {len(lines)} failing test(s)\n" + "\n".join(lines) + "\n")
+              else:
+                  out.write("### Build failed before any test failed\nUsually a compile error: open the failed step's log.\n")
+          EOF
 
       - name: Upload test report on failure
         if: failure()
