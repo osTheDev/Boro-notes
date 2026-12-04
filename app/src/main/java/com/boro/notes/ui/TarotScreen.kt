@@ -9,8 +9,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -637,13 +638,10 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 .offset { IntOffset(gap.roundToInt(), gap.roundToInt()) }
                 .size(cardW, cardH)
                 .testTag(TAG_TAROT_DECK)
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = {
-                        val m = current
-                        if (m.deck.isEmpty()) return@detectTapGestures
-                        val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
-                        vm.draw(slot.first, slot.second)
-                    })
+                .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
+                    val m = current
+                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
+                    vm.draw(slot.first, slot.second)
                 }
                 .pointerInput(Unit) {
                     detectDragGestures(
@@ -727,6 +725,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MatCardView(
     c: MatCard,
@@ -771,9 +770,13 @@ private fun MatCardView(
                     onDrag = { change, amount -> change.consume(); drag = (drag ?: Offset.Zero) + amount.rotate(rotation) },
                 )
             }
-            .pointerInput(c.card) {
-                detectTapGestures(onTap = { flip() }, onDoubleTap = { reverse() }, onLongPress = { menu = true })
-            },
+            .combinedClickable(
+                onClickLabel = "Turn over",
+                onLongClickLabel = "Card menu",
+                onLongClick = { menu = true },
+                onDoubleClick = { reverse() },
+                onClick = { flip() },
+            ),
     ) {
         // Face drawn upright; the whole card is turned by graphicsLayer.
         if (c.faceUp) TarotFace(tarotCard(c.card), Modifier.fillMaxSize()) else TarotBack(back, Modifier.fillMaxSize())
