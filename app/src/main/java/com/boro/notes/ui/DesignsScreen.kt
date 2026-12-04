@@ -172,38 +172,14 @@ fun DesignsScreen(
     }
 }
 
-/** Icon tabs across the top, each with its own colour when picked. */
+/** The Designs hub's tabs, in the same strip every hub uses. */
 @Composable
 private fun StudioTabs(tab: StudioTab, onPick: (StudioTab) -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val tints = listOf(cs.primaryContainer to cs.onPrimaryContainer, cs.tertiaryContainer to cs.onTertiaryContainer, cs.secondaryContainer to cs.onSecondaryContainer, cs.primary to cs.onPrimary)
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        StudioTab.entries.forEachIndexed { i, t ->
-            val on = t == tab
-            val (bg, fg) = tints[i]
-            Row(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (on) bg else cs.surfaceContainer)
-                    .clickable { onPick(t) }
-                    .testTag("studio-tab-${t.name}"),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(t.icon, null, tint = if (on) fg else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    t.label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                    color = if (on) fg else cs.onSurfaceVariant,
-                )
-            }
-        }
-    }
+    HubTabs(
+        tabs = StudioTab.entries.map { HubTab(it.label, it.icon, "studio-tab-${it.name}") },
+        selected = tab.ordinal,
+        onPick = { onPick(StudioTab.entries[it]) },
+    )
 }
 
 @Composable

@@ -85,16 +85,31 @@ private fun FullScreenNote(note: EditorState, vm: NotesViewModel, fromDesign: Bo
 
 const val TAG_LIST_TOGGLE = "listToggle"
 
-enum class Section(val label: String, val icon: ImageVector, val tag: String) {
-    HOME("Home", Icons.Filled.Home, "navHome"),
-    NOTES("Notes", Icons.Filled.EditNote, "navNotes"),
-    DESIGNS("Designs", Icons.Filled.Checkroom, "navDesigns"),
-    TASKS("Tasks", Icons.Filled.TaskAlt, "navTasks"),
-    JOURNAL("Journal", Icons.Filled.AutoStories, "navJournal"),
-    TAROT("Tarot", Icons.Filled.Style, "navTarot"),
+/** A screen of the app. Each one lives in a [Hub]. */
+enum class Section(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Filled.Home),
+    NOTES("Notes", Icons.Filled.EditNote),
+    DESIGNS("Designs", Icons.Filled.Checkroom),
+    TASKS("Tasks", Icons.Filled.TaskAlt),
+    JOURNAL("Journal", Icons.Filled.AutoStories),
+    TAROT("Cards", Icons.Filled.Style),
 }
 
-/** Top level: Home, Notes, Designs and Tasks, with a bottom bar on the cover screen and a side rail on the inner screen. */
+/**
+ * The spots in the bottom bar (cover screen) and side rail (inner screen): Home and four hubs.
+ * New features go into a hub as a tab, so the bar never grows past five.
+ */
+enum class Hub(val label: String, val icon: ImageVector, val tag: String, val sections: List<Section>) {
+    HOME("Home", Icons.Filled.Home, "navHome", listOf(Section.HOME)),
+    NOTES("Notes", Icons.Filled.EditNote, "navNotes", listOf(Section.NOTES, Section.JOURNAL)),
+    DESIGNS("Designs", Icons.Filled.Checkroom, "navDesigns", listOf(Section.DESIGNS)),
+    TASKS("Tasks", Icons.Filled.TaskAlt, "navTasks", listOf(Section.TASKS)),
+    CARDS("Cards", Icons.Filled.Style, "navCards", listOf(Section.TAROT)),
+}
+
+val Section.hub: Hub get() = Hub.entries.first { this in it.sections }
+
+/** Top level: Home and the four hubs (Notes, Designs, Tasks, Cards), with a bottom bar on the cover screen and a side rail on the inner screen. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BoroRoot(
@@ -110,6 +125,19 @@ fun BoroRoot(
     onLookChange: (LookSettings) -> Unit = {},
 ) {
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
+    // The tab last used in each hub, so tapping the hub returns to it.
+    var lastNotesTab by rememberSaveable { mutableStateOf(Section.NOTES) }
+    val go = { s: Section ->
+        if (s.hub == Hub.NOTES) lastNotesTab = s
+        section = s
+    }
+    val goHub = { h: Hub ->
+        when {
+            h == section.hub -> Unit
+            h == Hub.NOTES -> section = lastNotesTab
+            else -> section = h.sections.first()
+        }
+    }
     var trashOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = section != Section.HOME) { section = Section.HOME }
     if (trashOpen) {
@@ -162,14 +190,19 @@ fun BoroRoot(
                             ),
                             look = look,
                             onLookChange = onLookChange,
-                            onOpen = { section = it },
+                            onOpen = go,
                             onTrash = { trashOpen = true },
                         )
                     }
-                    Section.NOTES -> NotesScreen(notesVm)
+                    Section.NOTES, Section.JOURNAL -> NotesHub(
+                        section = section,
+                        onTab = go,
+                        showTabs = !noteOpen && !bookOpen,
+                    ) {
+                        if (section == Section.NOTES) NotesScreen(notesVm) else JournalScreen(journalVm, wide)
+                    }
                     Section.DESIGNS -> DesignsScreen(designsVm, notesVm, wide, projectsVm, ideasVm)
                     Section.TASKS -> TasksScreen(tasksVm, wide)
-                    Section.JOURNAL -> JournalScreen(journalVm, wide)
                     Section.TAROT -> TarotScreen(tarotVm, wide)
                 }
             }
@@ -187,10 +220,10 @@ fun BoroRoot(
                         .zIndex(1f)
                         .shadow(8.dp),
                 ) {
-                    Section.entries.forEach { s ->
+                    Hub.entries.forEach { s ->
                         NavigationRailItem(
-                            selected = section == s,
-                            onClick = { section = s },
+                            selected = section.hub == s,
+                            onClick = { goHub(s) },
                             icon = { Icon(s.icon, contentDescription = null) },
                             label = { Text(s.label) },
                             modifier = Modifier.testTag(s.tag),
@@ -219,10 +252,10 @@ fun BoroRoot(
                 )
                 if (showBar) {
                     NavigationBar {
-                        Section.entries.forEach { s ->
+                        Hub.entries.forEach { s ->
                             NavigationBarItem(
-                                selected = section == s,
-                                onClick = { section = s },
+                                selected = section.hub == s,
+                                onClick = { goHub(s) },
                                 icon = { Icon(s.icon, contentDescription = null) },
                                 label = { Text(s.label) },
                                 modifier = Modifier.testTag(s.tag),
