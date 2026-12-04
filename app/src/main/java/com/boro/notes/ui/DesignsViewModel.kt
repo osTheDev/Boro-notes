@@ -11,6 +11,10 @@ import com.boro.notes.data.Design
 import com.boro.notes.data.DesignRepository
 import com.boro.notes.data.NoteRepository
 import com.boro.notes.data.Stage
+import com.boro.notes.garment.Garment
+import com.boro.notes.garment.GarmentKind
+import com.boro.notes.garment.GarmentSide
+import com.boro.notes.garment.Garments
 import com.boro.notes.sketch.DrawOptions
 import com.boro.notes.sketch.Edits
 import com.boro.notes.sketch.FillPattern
@@ -64,6 +68,18 @@ data class SketchState(
     val stamp: Stamp = Stamp.RIVET,
 )
 
+/** A preset garment open in the garment editor (see [Garments]). */
+data class GarmentDraft(
+    val id: Long,
+    val name: String,
+    val stage: Stage,
+    val noteId: Long?,
+    val garment: Garment,
+    val side: GarmentSide = GarmentSide.FRONT,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+)
+
 /** Fill swatches; null clears a fill. */
 val FILL_COLORS: List<Int?> = listOf(
     null,
@@ -94,6 +110,12 @@ class DesignsViewModel(
     private val _sketch = MutableStateFlow<SketchState?>(null)
     val sketch: StateFlow<SketchState?> = _sketch.asStateFlow()
 
+    private val _garment = MutableStateFlow<GarmentDraft?>(null)
+    /** The preset garment being edited, if the open design is one. */
+    val garment: StateFlow<GarmentDraft?> = _garment.asStateFlow()
+    private val garmentUndo = ArrayDeque<String>()
+    private val garmentRedo = ArrayDeque<String>()
+
     private val undoStack = ArrayDeque<List<Shape>>()
     private val redoStack = ArrayDeque<List<Shape>>()
     private var saveJob: Job? = null
@@ -118,8 +140,57 @@ class DesignsViewModel(
         }
     }
 
+    /** Starts a preset garment: locked lines, reshaped with handles. */
+    fun createGarment(kind: GarmentKind) {
+        leaveCurrent()
+        viewModelScope.launch {
+            val id = designs.create()
+            designs.update(id) { it.copy(name = kind.label, shapes = Garments.encode(Garments.preset(kind))) }
+            load(id)
+        }
+    }
+
+    /** A change to the open garment; [record] false for live handle drags after [garmentCheckpoint]. */
+    fun changeGarment(record: Boolean = true, change: (Garment) -> Garment) {
+        val d = _garment.value ?: return
+        val next = change(d.garment)
+        if (next == d.garment) return
+        if (record) pushGarmentUndo(Garments.encode(d.garment))
+        _garment.value = d.copy(garment = next).withGarmentHistory()
+        scheduleSave()
+    }
+
+    /** Marks an undo point before a live drag. */
+    fun garmentCheckpoint() {
+        val d = _garment.value ?: return
+        pushGarmentUndo(Garments.encode(d.garment))
+        _garment.value = d.withGarmentHistory()
+    }
+
+    fun setGarmentSide(side: GarmentSide) {
+        _garment.value = _garment.value?.copy(side = side)
+    }
+
+    private fun pushGarmentUndo(state: String) {
+        if (garmentUndo.lastOrNull() == state) return
+        garmentUndo.addLast(state)
+        if (garmentUndo.size > MAX_UNDO) garmentUndo.removeFirst()
+        garmentRedo.clear()
+    }
+
+    private fun GarmentDraft.withGarmentHistory() = copy(canUndo = garmentUndo.isNotEmpty(), canRedo = garmentRedo.isNotEmpty())
+
+    private fun stepGarment(from: ArrayDeque<String>, to: ArrayDeque<String>) {
+        val d = _garment.value ?: return
+        val state = from.removeLastOrNull() ?: return
+        val g = Garments.decode(state) ?: return
+        to.addLast(Garments.encode(d.garment))
+        _garment.value = d.copy(garment = g).withGarmentHistory()
+        scheduleSave()
+    }
+
     fun open(id: Long) {
-        if (_sketch.value?.id == id) return
+        if (_sketch.value?.id == id || _garment.value?.id == id) return
         leaveCurrent()
         viewModelScope.launch { load(id) }
     }
@@ -127,12 +198,26 @@ class DesignsViewModel(
     fun close() {
         leaveCurrent()
         _sketch.value = null
+        _garment.value = null
+        garmentUndo.clear()
+        garmentRedo.clear()
         undoStack.clear()
         redoStack.clear()
         savedState.remove<Long>(KEY_OPEN_ID)
     }
 
     fun deleteOpenDesign() {
+        _garment.value?.let { g ->
+            saveJob?.cancel()
+            saveJob = null
+            _garment.value = null
+            savedState.remove<Long>(KEY_OPEN_ID)
+            viewModelScope.launch {
+                persistGarment(g)
+                designs.trash(g.id)
+            }
+            return
+        }
         val current = _sketch.value ?: return
         saveJob?.cancel()
         saveJob = null
@@ -152,7 +237,11 @@ class DesignsViewModel(
 
     fun setStage(stage: Stage) = updateOpen(persist = true) { it.copy(stage = stage) }
 
-    fun rename(name: String) = updateOpen(persist = false) { it.copy(name = name) }.also { scheduleSave() }
+    fun rename(name: String) {
+        _garment.value?.let { _garment.value = it.copy(name = name); scheduleSave(); return }
+        updateOpen(persist = false) { it.copy(name = name) }
+        scheduleSave()
+    }
 
     fun setTool(tool: Tool) = updateOpen(persist = false) {
         it.copy(tool = tool, selectedShape = null, selectedPoint = null, selection = emptySet())
@@ -453,6 +542,7 @@ class DesignsViewModel(
     }
 
     fun undo() {
+        if (_garment.value != null) return stepGarment(garmentUndo, garmentRedo)
         val current = _sketch.value ?: return
         val previous = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(current.shapes)
@@ -461,6 +551,7 @@ class DesignsViewModel(
     }
 
     fun redo() {
+        if (_garment.value != null) return stepGarment(garmentRedo, garmentUndo)
         val current = _sketch.value ?: return
         val next = redoStack.removeLastOrNull() ?: return
         undoStack.addLast(current.shapes)
@@ -489,6 +580,12 @@ class DesignsViewModel(
 
     /** Writes the open design now (on close, or the app going to the background). */
     fun flush() {
+        _garment.value?.let { g ->
+            saveJob?.cancel()
+            saveJob = null
+            viewModelScope.launch { persistGarment(g) }
+            return
+        }
         val current = _sketch.value ?: return
         saveJob?.cancel()
         saveJob = null
@@ -497,6 +594,7 @@ class DesignsViewModel(
 
     /** Saves the open design, or deletes it if nothing was drawn, named or linked. */
     private fun leaveCurrent() {
+        if (_garment.value != null) { flush(); return }
         val current = _sketch.value ?: return
         if (current.name.isBlank() && current.shapes.isEmpty() && current.noteId == null && current.stage == Stage.IDEA) {
             saveJob?.cancel()
@@ -516,6 +614,16 @@ class DesignsViewModel(
         }
         undoStack.clear()
         redoStack.clear()
+        garmentUndo.clear()
+        garmentRedo.clear()
+        val g = if (Garments.isGarment(design.shapes)) Garments.decode(design.shapes) else null
+        if (g != null) {
+            _sketch.value = null
+            _garment.value = GarmentDraft(design.id, design.name, design.stage, design.noteId, g)
+            savedState[KEY_OPEN_ID] = design.id
+            return
+        }
+        _garment.value = null
         _sketch.value = SketchState(
             id = design.id,
             name = design.name,
@@ -555,8 +663,14 @@ class DesignsViewModel(
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(AUTOSAVE_DELAY_MS)
+            _garment.value?.let { persistGarment(it) }
             _sketch.value?.let { persist(it) }
         }
+    }
+
+    private suspend fun persistGarment(d: GarmentDraft) {
+        val encoded = Garments.encode(d.garment)
+        designs.update(d.id) { it.copy(name = d.name, stage = d.stage, noteId = d.noteId, shapes = encoded) }
     }
 
     private suspend fun persist(state: SketchState) {

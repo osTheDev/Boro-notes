@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -113,6 +114,7 @@ enum class StudioTab(val label: String, val icon: androidx.compose.ui.graphics.v
 @Composable
 fun designsEditorOpen(designsVm: DesignsViewModel, projectsVm: ProjectsViewModel, ideasVm: IdeasViewModel): Boolean =
     designsVm.sketch.collectAsStateWithLifecycle().value != null ||
+        designsVm.garment.collectAsStateWithLifecycle().value != null ||
         projectsVm.open.collectAsStateWithLifecycle().value != null ||
         ideasVm.open.collectAsStateWithLifecycle().value != null
 
@@ -130,6 +132,7 @@ fun DesignsScreen(
     ideasVm: IdeasViewModel,
 ) {
     val sketch by designsVm.sketch.collectAsStateWithLifecycle()
+    val garment by designsVm.garment.collectAsStateWithLifecycle()
     val project by projectsVm.open.collectAsStateWithLifecycle()
     val idea by ideasVm.open.collectAsStateWithLifecycle()
     val designs by designsVm.all.collectAsStateWithLifecycle()
@@ -141,9 +144,14 @@ fun DesignsScreen(
     }
 
     val currentSketch = sketch
+    val currentGarment = garment
     val currentIdea = idea
     val currentProject = project
     when {
+        currentGarment != null -> {
+            BackHandler { designsVm.close() }
+            GarmentEditor(currentGarment, designsVm)
+        }
         currentSketch != null -> {
             BackHandler { designsVm.close() }
             SketchEditor(currentSketch, designsVm, notesVm, wide)
@@ -249,7 +257,20 @@ private fun NewDesignFab(vm: DesignsViewModel, modifier: Modifier = Modifier) {
             onDismissRequest = { picking = false },
             title = { Text("Start from") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Garments", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    GARMENT_PRESETS.forEach { kind ->
+                        TextButton(
+                            onClick = { picking = false; vm.createGarment(kind) },
+                            modifier = Modifier.fillMaxWidth().testTag("garment-preset-${kind.name}"),
+                        ) { Text(kind.label, modifier = Modifier.fillMaxWidth()) }
+                    }
+                    Text(
+                        "Front and back, locked lines you reshape with handles. More garments coming.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Freeform", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Preset.entries.forEach { preset ->
                         TextButton(
                             onClick = { picking = false; vm.createDesign(preset) },
@@ -278,6 +299,11 @@ internal fun DesignThumbnail(
     ink: Color = MaterialTheme.colorScheme.onSurface,
     background: Color = MaterialTheme.colorScheme.surface,
 ) {
+    val garment = remember(design.shapes) { if (com.boro.notes.garment.Garments.isGarment(design.shapes)) com.boro.notes.garment.Garments.decode(design.shapes) else null }
+    if (garment != null) {
+        GarmentPreview(garment, modifier.background(background).padding(8.dp), ink = ink)
+        return
+    }
     val shapes = remember(design.shapes) { SketchCodec.decode(design.shapes) }
     Canvas(modifier.background(background).padding(8.dp)) { drawThumbnail(shapes, ink) }
 }

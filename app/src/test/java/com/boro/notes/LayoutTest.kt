@@ -246,12 +246,39 @@ class CoverDesignsLayoutTest {
 
         rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PRESET_PREFIX}JEANS_FRONT").performClick()
+        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PRESET_PREFIX}JEANS_FRONT").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_SKETCH_EDITOR).assertIsDisplayed()
         assertEquals("Jeans (front)", designsVm.sketch.value!!.name)
         rule.onNodeWithTag(com.boro.notes.ui.TAG_CANVAS).assertIsDisplayed()
         rule.onNodeWithTag("navDesigns").assertDoesNotExist()
+    }
+
+    @Test
+    fun presetGarmentOpensWithLockedLinesAndToolPopups() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = com.boro.notes.ui.DesignsViewModel(designs, notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("garment-preset-CARPENTER").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_EDITOR).assertIsDisplayed()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).assertIsDisplayed()
+        rule.onNodeWithTag("navDesigns").assertDoesNotExist()
+        assertEquals("Base carpenter", designsVm.garment.value!!.name)
+        // Features popup toggles a feature (undoable).
+        rule.onNodeWithTag("garment-features").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("feature-knee").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertTrue(designsVm.garment.value!!.garment.features.doubleKnee)
+        assertTrue(designsVm.garment.value!!.canUndo)
     }
 }
 
