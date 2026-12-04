@@ -6,10 +6,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.ui.InMemoryTarotStore
 import com.boro.notes.ui.TAG_TAROT_DECK
@@ -76,23 +72,12 @@ class InnerTarotLayoutTest {
         rule.onNodeWithTag(TAG_TAROT_DECK).performClick()
         rule.waitForIdle()
         val a = vm.mat.value.placed.size
-        rule.onNodeWithTag(TAG_TAROT_DECK).performTouchInput { down(center); advanceEventTime(80); up() }
+        rule.onNodeWithTag(TAG_TAROT_DECK).performClick()
         rule.waitForIdle()
-        val b = vm.mat.value.placed.size
-        rule.onNodeWithTag(TAG_TAROT_DECK).performTouchInput { down(Offset(10f, 10f)); advanceEventTime(80); up() }
-        rule.waitForIdle()
-        val c = vm.mat.value.placed.size
-        rule.onNodeWithTag("tarotCardsTool").performClick()
-        rule.waitForIdle()
-        val popup = runCatching { rule.onNodeWithTag("tarotCardsTool-popup").assertExists() }.isSuccess
-        val probe = "click=$a slowTap=$b cornerTap=$c toolPopupByTouch=$popup"
-        rule.waitForIdle()
-        while (vm.mat.value.placed.size < 2) {
-            rule.onNodeWithTag(TAG_TAROT_DECK).performSemanticsAction(SemanticsActions.OnClick)
-            rule.waitForIdle()
-        }
-        val placed = vm.mat.value.placed.take(2)
-        assertEquals(probe, 1, a)
+        val placed = vm.mat.value.placed
+        assertEquals(1, a)
+        assertEquals(2, placed.size)
+        assertEquals(76, vm.mat.value.deck.size)
         // The second card went beside the first, not on top of it.
         assertTrue(placed[1].x > placed[0].x)
         assertTrue(placed.none { it.faceUp })

@@ -599,10 +599,8 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
     val cloth = PUNCH_COLORS[mat.cloth.mod(PUNCH_COLORS.size)]
     val back = PUNCH_COLORS[mat.back.mod(PUNCH_COLORS.size)]
     BoxWithConstraints(
-        modifier
-            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-            .background(cloth)
-            .testTag(TAG_TAROT_MAT),
+        // No clip here: only the cloth is rounded, so touches on the cards never go through a clip path.
+        modifier.testTag(TAG_TAROT_MAT),
     ) {
         val d = density.density
         val matW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -618,7 +616,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val startX = (cw + gap * 2) / matW
         val current by rememberUpdatedState(mat)
 
-        Canvas(Modifier.fillMaxSize()) { drawCloth(cloth, mat.pattern, d) }
+        Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))) { drawCloth(cloth, mat.pattern, d) }
 
         fun place(cx: Float, cy: Float): Pair<Float, Float> {
             var x = cx / matW
