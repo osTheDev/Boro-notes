@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -93,6 +94,7 @@ data class HomeStats(
     val punchedToday: Int = 0,
     val openTodos: Int = 0,
     val journals: Int = 0,
+    val tarotOnMat: Int = 0,
 )
 
 /** A home tile. [section] null means it's coming in a later update. */
@@ -108,8 +110,9 @@ private val TILES = listOf(
     HomeTile("NOTES", "Notes", Icons.Filled.EditNote, 0, Section.NOTES),
     HomeTile("DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS),
     HomeTile("TASKS", "Tasks", Icons.Filled.TaskAlt, 2, Section.TASKS),
-    HomeTile("SASHIKO", "Sashiko", Icons.Filled.Texture, 4, null),
+    HomeTile("SASHIKO", "Sashiko", Icons.Filled.Texture, 5, null),
     HomeTile("JOURNAL", "Journal", Icons.Filled.AutoStories, 3, Section.JOURNAL),
+    HomeTile("TAROT", "Tarot", Icons.Filled.Style, 4, Section.TAROT),
 )
 
 const val TAG_HOME = "homeScreen"
@@ -210,6 +213,7 @@ private fun subtitleFor(tile: HomeTile, s: HomeStats): String = when (tile.key) 
         1 -> "1 book"
         else -> "${s.journals} books"
     }
+    "TAROT" -> if (s.tarotOnMat == 0) "78 cards · the mat" else "${s.tarotOnMat} on the mat"
     else -> "Coming soon"
 }
 
