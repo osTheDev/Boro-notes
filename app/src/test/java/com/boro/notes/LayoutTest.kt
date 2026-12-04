@@ -441,7 +441,7 @@ class CoverJournalLayoutTest {
 
         assertEquals("Field guide", journals.journals.value.single().title)
         rule.onNodeWithTag(com.boro.notes.ui.TAG_CLOSED_BOOK).assertIsDisplayed()
-        rule.onNodeWithTag("navJournal").assertDoesNotExist()
+        rule.onNodeWithTag("navNotes").assertDoesNotExist()
 
         rule.onNodeWithTag(com.boro.notes.ui.TAG_OPEN_HERE).performScrollTo().performClick()
         rule.waitForIdle()

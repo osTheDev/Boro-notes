@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CopyAll
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.DarkMode
@@ -97,29 +98,41 @@ data class HomeStats(
     val tarotOnMat: Int = 0,
 )
 
-/** A home tile. [section] null means it's coming in a later update. */
+/** A shortcut inside a hub tile. [section] null means it's coming in a later update. */
+private data class TileChip(val label: String, val tag: String, val section: Section?)
+
+/**
+ * A home tile: one per hub. [key] is also where its colour, texture and stitch are saved, so the
+ * keys of the old Notes, Designs, Tasks and Tarot tiles carry their looks over.
+ */
 private data class HomeTile(
     val key: String,
     val label: String,
     val icon: ImageVector,
     val defaultColor: Int,
-    val section: Section?,
+    val section: Section,
+    val chips: List<TileChip> = emptyList(),
 )
 
 private val TILES = listOf(
-    HomeTile("NOTES", "Notes", Icons.Filled.EditNote, 0, Section.NOTES),
-    HomeTile("DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS),
+    HomeTile(
+        "NOTES", "Notes", Icons.Filled.EditNote, 0, Section.NOTES,
+        chips = listOf(TileChip("Notes", "tile-notes", Section.NOTES), TileChip("Journal", "tile-journal", Section.JOURNAL)),
+    ),
+    HomeTile(
+        "DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS,
+        chips = listOf(TileChip("Sashiko soon", "tile-sashiko", null)),
+    ),
     HomeTile("TASKS", "Tasks", Icons.Filled.TaskAlt, 2, Section.TASKS),
-    HomeTile("SASHIKO", "Sashiko", Icons.Filled.Texture, 5, null),
-    HomeTile("JOURNAL", "Journal", Icons.Filled.AutoStories, 3, Section.JOURNAL),
-    HomeTile("TAROT", "Tarot", Icons.Filled.Style, 4, Section.TAROT),
+    HomeTile("TAROT", "Cards", Icons.Filled.Style, 4, Section.TAROT),
 )
 
 const val TAG_HOME = "homeScreen"
 const val TAG_HOME_CUSTOMIZE = "homeCustomize"
 const val TAG_HOME_TRASH = "homeTrash"
+const val TAG_HOME_TODAY = "homeToday"
 
-/** The landing page: a tile for each part of the app over a faint sashiko pattern. */
+/** The landing page: a Today strip and a tile for each hub over a faint sashiko pattern. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -132,10 +145,12 @@ fun HomeScreen(
     var customizing by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize().background(cs.background).testTag(TAG_HOME)) {
-        val columns = if (maxWidth >= 840.dp) 3 else 2
+        val columns = 2
+        val today = todayItems(stats)
         // Tiles share out the screen's height (within reason) instead of leaving a gap below.
         val rows = (TILES.size + columns - 1) / columns
-        val tileHeight = ((maxHeight - 170.dp) / rows - 14.dp).coerceIn(140.dp, 260.dp)
+        val header = if (today.isEmpty()) 170.dp else 224.dp
+        val tileHeight = ((maxHeight - header) / rows - 14.dp).coerceIn(160.dp, 380.dp)
         val pattern = cs.primary.copy(alpha = 0.07f)
         Canvas(Modifier.fillMaxSize()) { drawHomePattern(look.pattern, pattern, 36.dp.toPx()) }
         Column(
@@ -168,6 +183,7 @@ fun HomeScreen(
                     }
                 }
             }
+            if (today.isNotEmpty()) TodayStrip(today, onOpen)
             Spacer(Modifier.height(4.dp))
             TILES.chunked(columns).forEachIndexed { r, row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -176,7 +192,8 @@ fun HomeScreen(
                             tile,
                             subtitle = subtitleFor(tile, stats),
                             look = look,
-                            onClick = { tile.section?.let(onOpen) },
+                            onClick = { onOpen(tile.section) },
+                            onChip = onOpen,
                             height = tileHeight,
                             // Tiles rise in one after another; a short last row stretches to fill it.
                             modifier = Modifier.weight(1f).popIn(r * columns + c),
@@ -201,18 +218,52 @@ private fun greeting(): String = when (LocalTime.now().hour) {
     else -> "Hello, night owl"
 }
 
+/** One pill on the Today strip. */
+private data class TodayItem(val text: String, val icon: ImageVector, val section: Section, val tag: String)
+
+private fun todayItems(s: HomeStats): List<TodayItem> = buildList {
+    if (s.punchCards > 0) add(TodayItem("${s.punchedToday}/${s.punchCards} punched", Icons.Filled.TaskAlt, Section.TASKS, "today-punch"))
+    if (s.openTodos > 0) add(TodayItem(if (s.openTodos == 1) "1 to-do" else "${s.openTodos} to-dos", Icons.Filled.Checklist, Section.TASKS, "today-todos"))
+    if (s.tarotOnMat > 0) add(TodayItem(if (s.tarotOnMat == 1) "1 card on the mat" else "${s.tarotOnMat} cards on the mat", Icons.Filled.Style, Section.TAROT, "today-mat"))
+}
+
+/** Today at a glance: small solid pills that jump to where each thing lives. */
+@Composable
+private fun TodayStrip(items: List<TodayItem>, onOpen: (Section) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).testTag(TAG_HOME_TODAY),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEachIndexed { i, item ->
+            Row(
+                Modifier
+                    .popIn(i)
+                    .clip(RoundedCornerShape(50))
+                    .background(cs.surfaceContainerHigh)
+                    .clickable { onOpen(item.section) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag(item.tag),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(item.icon, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(item.text, style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+            }
+        }
+    }
+}
+
 private fun subtitleFor(tile: HomeTile, s: HomeStats): String = when (tile.key) {
-    "NOTES" -> if (s.notes == 1) "1 note" else "${s.notes} notes"
+    "NOTES" -> buildList {
+        add(if (s.notes == 1) "1 note" else "${s.notes} notes")
+        if (s.journals > 0) add(if (s.journals == 1) "1 book" else "${s.journals} books")
+    }.joinToString(" · ")
     "DESIGNS" -> if (s.designs == 1) "1 design" else "${s.designs} designs"
     "TASKS" -> buildList {
         if (s.punchCards > 0) add("${s.punchedToday}/${s.punchCards} punched today")
         add(if (s.openTodos == 1) "1 to-do" else "${s.openTodos} to-dos")
     }.joinToString(" · ")
-    "JOURNAL" -> when (s.journals) {
-        0 -> "Start a book"
-        1 -> "1 book"
-        else -> "${s.journals} books"
-    }
     "TAROT" -> if (s.tarotOnMat == 0) "78 cards · the mat" else "${s.tarotOnMat} on the mat"
     else -> "Coming soon"
 }
@@ -236,10 +287,17 @@ private fun Modifier.tilePatch(look: LookSettings, tile: HomeTile, scale: Float 
         .stitchedBorder(stitch, Color.White.copy(alpha = 0.6f), inset = 7.dp * scale, radius = (radius - 6.dp * scale).coerceAtLeast(0.dp), scale)
 }
 
-/** A coloured tile with a stitched border, like a sashiko patch. */
+/** A coloured tile with a stitched border, like a sashiko patch, with shortcut chips for its tabs. */
 @Composable
-private fun Tile(tile: HomeTile, subtitle: String, look: LookSettings, onClick: () -> Unit, height: Dp, modifier: Modifier) {
-    val soon = tile.section == null
+private fun Tile(
+    tile: HomeTile,
+    subtitle: String,
+    look: LookSettings,
+    onClick: () -> Unit,
+    onChip: (Section) -> Unit,
+    height: Dp,
+    modifier: Modifier,
+) {
     val big = height >= 200.dp
     val source = remember { MutableInteractionSource() }
     val color = tileColor(look, tile)
@@ -247,28 +305,40 @@ private fun Tile(tile: HomeTile, subtitle: String, look: LookSettings, onClick: 
         modifier
             .height(height)
             .bounce(source)
-            .alpha(if (soon) 0.55f else 1f)
             .tilePatch(look, tile)
-            .clickable(interactionSource = source, indication = LocalIndication.current, enabled = !soon, onClick = onClick)
+            .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
             .padding(18.dp)
-            .testTag("tile-${tile.key.lowercase()}"),
+            .testTag("hub-${tile.key.lowercase()}"),
     ) {
         Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(if (big) 44.dp else 34.dp).align(Alignment.TopStart))
-        if (soon) {
-            Text(
-                "Soon",
-                style = MaterialTheme.typography.labelMedium,
-                color = color,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.9f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
-        Column(Modifier.align(Alignment.BottomStart)) {
-            Text(tile.label, style = if (big) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
-            Text(subtitle, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), maxLines = 2)
+        Column(Modifier.align(Alignment.BottomStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                Text(tile.label, style = if (big) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(subtitle, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), maxLines = 2)
+            }
+            if (tile.chips.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tile.chips.forEach { chip ->
+                        val soon = chip.section == null
+                        Text(
+                            chip.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (soon) Color.White else color,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .then(
+                                    if (soon) Modifier.border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(50)).alpha(0.75f)
+                                    else Modifier.background(Color.White.copy(alpha = 0.92f))
+                                )
+                                .clickable(enabled = !soon) { chip.section?.let(onChip) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag(chip.tag),
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -62,7 +62,7 @@ class HomeTilesTest {
         rule.onNodeWithTag("tile-style-all").tap()
         rule.waitForIdle()
         assertEquals(HomePattern.JUJI, look.tileTextures["NOTES"])
-        assertEquals(TileStitch.DOUBLE, look.tileStitches["JOURNAL"])
+        assertEquals(TileStitch.DOUBLE, look.tileStitches["TAROT"])
         // Colours stay per tile.
         assertEquals(null, look.tileColors["NOTES"])
     }
