@@ -638,11 +638,6 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 .offset { IntOffset(gap.roundToInt(), gap.roundToInt()) }
                 .size(cardW, cardH)
                 .testTag(TAG_TAROT_DECK)
-                .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
-                    val m = current
-                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
-                    vm.draw(slot.first, slot.second)
-                }
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { if (current.deck.isNotEmpty()) pileDrag = Offset.Zero },
@@ -657,6 +652,11 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                         onDragCancel = { pileDrag = null },
                         onDrag = { change, amount -> change.consume(); pileDrag = pileDrag?.plus(amount) },
                     )
+                }
+                .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
+                    val m = current
+                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
+                    vm.draw(slot.first, slot.second)
                 },
         ) {
             if (mat.deck.isEmpty()) {
