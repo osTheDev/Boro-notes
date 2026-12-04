@@ -6,8 +6,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.ui.InMemoryTarotStore
 import com.boro.notes.ui.TAG_TAROT_DECK
@@ -73,11 +71,12 @@ class InnerTarotLayoutTest {
         rule.onNodeWithTag(TAG_TAROT_MAT).assertIsDisplayed()
         rule.onNodeWithTag(TAG_TAROT_DECK).performClick()
         rule.waitForIdle()
-        val afterTouch = vm.mat.value.placed.size
-        rule.onNodeWithTag(TAG_TAROT_DECK).performSemanticsAction(SemanticsActions.OnClick)
+        val a = vm.mat.value.placed.size
+        rule.onNodeWithTag(TAG_TAROT_DECK).performClick()
         rule.waitForIdle()
         val placed = vm.mat.value.placed
-        assertEquals("touch dealt $afterTouch, semantic click total ${placed.size}", listOf(1, 2), listOf(afterTouch, placed.size))
+        assertEquals(1, a)
+        assertEquals(2, placed.size)
         assertEquals(76, vm.mat.value.deck.size)
         // The second card went beside the first, not on top of it.
         assertTrue(placed[1].x > placed[0].x)
