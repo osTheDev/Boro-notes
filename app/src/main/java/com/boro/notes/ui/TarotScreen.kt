@@ -11,7 +11,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -639,9 +641,9 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 .size(cardW, cardH)
                 .testTag(TAG_TAROT_DECK)
                 .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { if (current.deck.isNotEmpty()) pileDrag = Offset.Zero },
-                        onDragEnd = {
+                    dragAfterSlop(
+                        onStart = { if (current.deck.isNotEmpty()) pileDrag = Offset.Zero },
+                        onEnd = {
                             val o = pileDrag
                             pileDrag = null
                             if (o != null && !overDeck(deckCx + o.x, deckCy + o.y)) {
@@ -649,8 +651,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                                 vm.draw(x, y)
                             }
                         },
-                        onDragCancel = { pileDrag = null },
-                        onDrag = { change, amount -> change.consume(); pileDrag = pileDrag?.plus(amount) },
+                        onDrag = { amount -> pileDrag = pileDrag?.plus(amount) },
                     )
                 }
                 .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
@@ -761,13 +762,12 @@ private fun MatCardView(
             .graphicsLayer { rotationZ = rotation; if (drag != null) { scaleX = 1.05f; scaleY = 1.05f } }
             .shadow(if (drag != null) 12.dp else 3.dp, CARD_SHAPE)
             .testTag("matCard-${c.card}")
-            .pointerInput(c.card) {
-                detectDragGestures(
-                    onDragStart = { drag = Offset.Zero; raise() },
-                    onDragEnd = { drag?.let(drop); drag = null },
-                    onDragCancel = { drag = null },
+            .pointerInput(c.card, rotation) {
+                dragAfterSlop(
+                    onStart = { drag = Offset.Zero; raise() },
+                    onEnd = { drag?.let(drop); drag = null },
                     // The card is rotated; undo that so it follows the finger on screen.
-                    onDrag = { change, amount -> change.consume(); drag = (drag ?: Offset.Zero) + amount.rotate(rotation) },
+                    onDrag = { amount -> drag = (drag ?: Offset.Zero) + amount.rotate(rotation) },
                 )
             }
             .combinedClickable(
@@ -800,4 +800,33 @@ private fun Offset.rotate(degrees: Float): Offset {
     val cos = kotlin.math.cos(r).toFloat()
     val sin = kotlin.math.sin(r).toFloat()
     return Offset(x * cos - y * sin, x * sin + y * cos)
+}
+
+/**
+ * Drags that leave taps alone: nothing is consumed until the finger passes the touch slop, so a
+ * clickable on the same element still gets taps, double taps and long presses. Once dragging, moves
+ * are consumed, which cancels the pending click.
+ */
+private suspend fun PointerInputScope.dragAfterSlop(onStart: () -> Unit, onDrag: (Offset) -> Unit, onEnd: () -> Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var dragging = false
+        var last = down.position
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            if (!dragging && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                dragging = true
+                last = down.position
+                onStart()
+            }
+            if (dragging) {
+                onDrag(change.position - last)
+                change.consume()
+            }
+            last = change.position
+        }
+        if (dragging) onEnd()
+    }
 }
