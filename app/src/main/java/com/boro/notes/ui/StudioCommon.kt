@@ -151,12 +151,17 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
         val dark = Color.Black.copy(alpha = 0.06f)
         val step = 3f * unit
         val h = r.height
+        // Two paths drawn once each, rather than hundreds of separate lines.
+        val lights = Path()
+        val darks = Path()
         var d = r.left - h
         while (d < r.right) {
-            drawLine(light, Offset(d, r.bottom), Offset(d + h, r.top), strokeWidth = 0.8f * unit)
-            drawLine(dark, Offset(d + step / 2, r.bottom), Offset(d + step / 2 + h, r.top), strokeWidth = 0.6f * unit)
+            lights.moveTo(d, r.bottom); lights.lineTo(d + h, r.top)
+            darks.moveTo(d + step / 2, r.bottom); darks.lineTo(d + step / 2 + h, r.top)
             d += step
         }
+        drawPath(lights, light, style = androidx.compose.ui.graphics.drawscope.Stroke(0.8f * unit))
+        drawPath(darks, dark, style = androidx.compose.ui.graphics.drawscope.Stroke(0.6f * unit))
     }
 }
 

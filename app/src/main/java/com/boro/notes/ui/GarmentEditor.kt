@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -174,8 +175,8 @@ private fun DrawScope.drawGarment(
     val w = density * lineScale
     val dash = PathEffect.dashPathEffect(floatArrayOf(4f * w, 3f * w))
     // The garment's own fabric under everything, then panel fills.
-    fabric?.let { FABRICS.getOrNull(it) }?.let { f -> d.lines.firstOrNull { it.kind == LineKind.OUTLINE }?.let { fillFabric(path(it.pts, true), f, density * 0.9f) } }
-    panels.forEach { (poly, fabric) -> FABRICS.getOrNull(fabric)?.let { fillFabric(path(poly, true), it, density * 0.9f) } }
+    fabric?.let { FABRICS.getOrNull(it) }?.let { f -> d.lines.firstOrNull { it.kind == LineKind.OUTLINE }?.let { fillFabric(path(it.pts, true), f, w * 0.9f) } }
+    panels.forEach { (poly, fabric) -> FABRICS.getOrNull(fabric)?.let { fillFabric(path(poly, true), it, w * 0.9f) } }
     d.lines.forEach { l ->
         when (l.kind) {
             LineKind.OUTLINE -> drawPath(path(l.pts, l.closed), inks.line, style = Stroke(2.2f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -189,7 +190,7 @@ private fun DrawScope.drawGarment(
                     // label is pushed past the canvas edge (zoomed in on a piece), which crashed the app.
                     val tl = Offset(at.x + 2f * w, at.y - 7f * w)
                     if (tl.x >= 0f && tl.x < size.width - 4f && tl.y > -20f && tl.y < size.height) {
-                        drawText(text.measure(label, TextStyle(color = inks.guide, fontSize = 10.sp)), topLeft = tl)
+                        drawText(text.measure(label, TextStyle(color = inks.guide, fontSize = (10f * lineScale).sp)), topLeft = tl)
                     }
                 }
             }
@@ -202,8 +203,9 @@ private fun DrawScope.drawGarment(
     // Resize handles: a bar on the middle of each side of the picked piece.
     handles.forEach { h ->
         val c = px(h)
-        drawRoundRect(Color.White, Offset(c.x - 9f * density, c.y - 9f * density), androidx.compose.ui.geometry.Size(18f * density, 18f * density), androidx.compose.ui.geometry.CornerRadius(5f * density))
-        drawRoundRect(inks.select, Offset(c.x - 6f * density, c.y - 6f * density), androidx.compose.ui.geometry.Size(12f * density, 12f * density), androidx.compose.ui.geometry.CornerRadius(3f * density))
+        val u = density * lineScale
+        drawRoundRect(Color.White, Offset(c.x - 9f * u, c.y - 9f * u), androidx.compose.ui.geometry.Size(18f * u, 18f * u), androidx.compose.ui.geometry.CornerRadius(5f * u))
+        drawRoundRect(inks.select, Offset(c.x - 6f * u, c.y - 6f * u), androidx.compose.ui.geometry.Size(12f * u, 12f * u), androidx.compose.ui.geometry.CornerRadius(3f * u))
     }
 }
 
@@ -287,7 +289,7 @@ private fun DrawScope.drawPiece(
         geo.fills.forEachIndexed { i, fill ->
             // A piece covers what's under it, like real cloth.
             val fabric = p.fabric?.let { FABRICS.getOrNull(it) }
-            if (fabric != null) fillFabric(fill, fabric, density * 0.9f * k) else drawPath(fill, inks.paper)
+            if (fabric != null) fillFabric(fill, fabric, w * 0.9f * k) else drawPath(fill, inks.paper)
             geo.pattern?.let { pat ->
                 clipPath(geo.clips[i]) {
                     drawPath(
@@ -309,8 +311,8 @@ private fun DrawScope.drawPiece(
     }
     if (showPoints) {
         p.pts().forEach { pt ->
-            drawCircle(Color.White, 7f * density, px(pt))
-            drawCircle(inks.select, 4.5f * density, px(pt))
+            drawCircle(Color.White, 7f * w, px(pt))
+            drawCircle(inks.select, 4.5f * w, px(pt))
         }
     }
 }
@@ -402,10 +404,10 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 val f: GBounds = drawing.bounds
                 val fit = minOf(wPx / f.width, hPx / f.height) * 0.94f
                 val baseOrigin = Offset((wPx - f.width * fit) / 2 - f.minX * fit, (hPx - f.height * fit) / 2 - f.minY * fit)
-                val scale = fit * zoom
-                val origin = baseOrigin * zoom + pan
-                val currentScale by rememberUpdatedState(scale)
-                val currentOrigin by rememberUpdatedState(origin)
+                // Pan and zoom move the drawn layer on the GPU (graphicsLayer below), so a drag doesn't
+                // recompose or redraw the garment; only the gesture reads them, not composition.
+                val currentFit by rememberUpdatedState(fit)
+                val currentBaseOrigin by rememberUpdatedState(baseOrigin)
                 val touch = with(dens) { 24.dp.toPx() }
                 val live = remember { mutableStateListOf<Pt>() }
                 Canvas(
@@ -415,10 +417,14 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         .pointerInput(tool, removePoints, hardwareKind, fabric, clearFill, side, selectedId) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
-                                fun inches(o: Offset) = Pt((o.x - currentOrigin.x) / currentScale, (o.y - currentOrigin.y) / currentScale)
+                                fun inches(o: Offset): Pt {
+                                    val sc = currentFit * zoom
+                                    val or = currentBaseOrigin * zoom + pan
+                                    return Pt((o.x - or.x) / sc, (o.y - or.y) / sc)
+                                }
                                 down.consume()
                                 val start = inches(down.position)
-                                val tol = touch / currentScale
+                                val tol = touch / (currentFit * zoom)
                                 val piece = currentSelected?.takeIf { !it.locked }
                                 // What a drag does: move a point, move the piece, or pan.
                                 val vertex = if (tool == GTool.POINTS && piece != null && !removePoints) Pieces.nearestVertex(piece, start, tol) else null
@@ -437,7 +443,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     if (pressed.size >= 2 && vertex == null && !dragsPiece && sideHandle == null) {
                                         multi = true
                                         val c = event.calculateCentroid()
-                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 5f)
+                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 6f)
                                         val k = newZoom / zoom
                                         pan = c - (c - pan) * k + event.calculatePan()
                                         zoom = newZoom
@@ -497,10 +503,18 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     }
                                 }
                             }
+                        }
+                        .graphicsLayer {
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = pan.x
+                            translationY = pan.y
                         },
                 ) {
+                    // Lines keep their width on screen however far you zoom (this redraws on zoom, not on pan).
                     drawGarment(
-                        drawing, art, panels, scale, origin, inks,
+                        drawing, art, panels, fit, baseOrigin, inks, lineScale = 1f / zoom,
                         selected = selectedId, showPoints = tool == GTool.POINTS, text = text, fabric = g.fabric,
                         handles = if (tool == GTool.MOVE && selected != null && !selected.locked) Pieces.sideHandles(selected).map { it.second } else emptyList(),
                     )
@@ -525,7 +539,8 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                             .padding(horizontal = 12.dp, vertical = 6.dp).testTag("garment-hint"),
                     )
                 }
-                if (zoom != 1f || pan != Offset.Zero) {
+                val moved by remember { androidx.compose.runtime.derivedStateOf { zoom != 1f || pan != Offset.Zero } }
+                if (moved) {
                     Text(
                         "Fit view", style = MaterialTheme.typography.labelLarge, color = cs.onPrimary,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(50)).background(cs.primary)
