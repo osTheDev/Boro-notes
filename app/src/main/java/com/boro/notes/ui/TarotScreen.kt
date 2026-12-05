@@ -216,14 +216,27 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
                         }
                     }
                 }
-                TarotMode.MAT -> Row(Modifier.fillMaxSize()) {
+                TarotMode.MAT -> Box(Modifier.fillMaxSize()) {
                     // The mat sits inset like a cloth on a table, clear of the gesture bar.
-                    CardMat(mat, vm, Modifier.weight(1f).fillMaxHeight().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+                    CardMat(mat, vm, Modifier.fillMaxSize().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
                     val shown = info
                     if (wide && shown != null) {
-                        Surface(tonalElevation = 2.dp, modifier = Modifier.width(380.dp).fillMaxHeight().testTag(TAG_TAROT_INFO)) {
+                        // The facts float over the mat as a card, so the mat (and the cards on it) never squeeze.
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            tonalElevation = 3.dp,
+                            shadowElevation = 12.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .navigationBarsPadding()
+                                .padding(top = 8.dp, end = 24.dp, bottom = 24.dp)
+                                .widthIn(max = 380.dp)
+                                .fillMaxWidth(0.42f)
+                                .fillMaxHeight()
+                                .testTag(TAG_TAROT_INFO),
+                        ) {
                             Column {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp)) {
                                     Text("Card facts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                     IconButton(onClick = { vm.showInfo(null) }) { Icon(Icons.Filled.Close, "Close") }
                                 }
