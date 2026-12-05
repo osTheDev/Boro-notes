@@ -258,7 +258,8 @@ object Garments {
             backPocket = (d.backPocket + t("backPocket")).coerceIn(3f, hip / 2 - 0.5f),
             hipLine = d.hipLine.coerceIn(1f, rise - 0.5f),
             seatLine = d.seatLine.coerceIn(2f, rise + 2f),
-            kneeLine = d.kneeLine.coerceIn(rise + 3f, rise + inseam - 3f),
+            // Short inseams (say while typing "3" on the way to "32") must not crash.
+            kneeLine = d.kneeLine.coerceIn(rise + 1f, rise + max(1.5f, inseam - 1f)),
         )
     }
 

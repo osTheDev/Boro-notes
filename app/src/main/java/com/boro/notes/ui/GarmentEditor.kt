@@ -134,6 +134,10 @@ private typealias Panel = Pair<List<Pt>, Int>
 @Composable
 private fun rememberPanels(g: Garment, side: GarmentSide): List<Panel> {
     val panels by produceState(initialValue = emptyList<Panel>(), g, side) {
+        // Wait for the finger to settle: a drag changes the garment every frame, and each panel is
+        // a flood fill, so only the last change is worked out (piling them up ran out of memory).
+        kotlinx.coroutines.delay(150)
+        if (g.art(side).fills.isEmpty()) { value = emptyList(); return@produceState }
         value = withContext(Dispatchers.Default) {
             g.art(side).fills.mapNotNull { s -> Garments.panel(g, side, Pt(s.x, s.y))?.let { it to s.fabric } }
         }
@@ -176,7 +180,12 @@ private fun DrawScope.drawGarment(
                 drawPath(path(l.pts, false), inks.guide, style = Stroke(1f * w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * w, 6f * w))))
                 l.label?.let { label ->
                     val at = px(l.pts.last())
-                    drawText(text, label, Offset(at.x + 2f * w, at.y - 7f * w), style = TextStyle(color = inks.guide, fontSize = 10.sp))
+                    // Measured first and only drawn when on screen: drawText with a string throws once the
+                    // label is pushed past the canvas edge (zoomed in on a piece), which crashed the app.
+                    val tl = Offset(at.x + 2f * w, at.y - 7f * w)
+                    if (tl.x >= 0f && tl.x < size.width - 4f && tl.y > -20f && tl.y < size.height) {
+                        drawText(text.measure(label, TextStyle(color = inks.guide, fontSize = 10.sp)), topLeft = tl)
+                    }
                 }
             }
         }

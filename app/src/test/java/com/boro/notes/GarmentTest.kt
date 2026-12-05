@@ -68,6 +68,10 @@ class GarmentTest {
         // The tweak rides on top of the new measurements.
         assertEquals(9.5f, Garments.dims(remeasured).hem, 0.01f)
         assertEquals(Garments.generated(jean).hem, Garments.dims(Garments.resetSizes(wider)).hem, 0.01f)
+        // Typing "3" on the way to "32" (or a silly number) never crashes.
+        listOf(0.5f, 3f, 5f, 400f).forEach { v ->
+            Garments.draw(Garments.create(GarmentKind.JEAN, Fit.WIDE, me.copy(body = me.body + ("inseam" to v) + ("frontRise" to v))), GarmentSide.FRONT)
+        }
         assertEquals(0.25f, Garments.snapToStep(0.3f, Units.IN), 0.001f)
         assertEquals("16¼", Garments.number(16.25f, Units.IN))
         assertEquals("40.6 cm", Garments.format(16f, Units.CM))
@@ -169,6 +173,9 @@ class GarmentTest {
         assertTrue(Pieces.blanketTicks(sq).size >= 40)
         Pattern.entries.filter { it != Pattern.NONE }.forEach { assertTrue(it.name, Pieces.patternLines(sq, it, 1f).isNotEmpty()) }
         assertTrue(Pieces.patternLines(sq, Pattern.NONE, 1f).isEmpty())
+        // However fine the spacing, the stitch count stays bounded.
+        val big = listOf(Pt(0f, 0f), Pt(40f, 0f), Pt(40f, 40f), Pt(0f, 40f))
+        assertTrue(Pieces.patternLines(big, Pattern.JUJI, 0.2f).size <= 6000)
     }
 
     @Test

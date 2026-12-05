@@ -78,6 +78,9 @@ data class PieceBounds(val minX: Float, val minY: Float, val maxX: Float, val ma
 }
 
 object Pieces {
+    /** The biggest a typed size can be, inches. */
+    const val MAX_SIZE = 60f
+
     fun flat(pts: List<Pt>) = pts.flatMap { listOf(it.x, it.y) }
 
     fun bounds(pts: List<Pt>) = PieceBounds(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
@@ -321,12 +324,13 @@ object Pieces {
     /** How far the piece's top edge sits above [l] (negative = below). */
     fun topFrom(p: Piece, d: Dims, l: Landmark): Float = Garments.landmarkY(d, l) - bounds(p).minY
 
-    fun setTopFrom(p: Piece, d: Dims, l: Landmark, above: Float): Piece = move(p, 0f, Garments.landmarkY(d, l) - above - bounds(p).minY)
+    fun setTopFrom(p: Piece, d: Dims, l: Landmark, above: Float): Piece =
+        if (above.isNaN() || kotlin.math.abs(above) > MAX_SIZE) p else move(p, 0f, Garments.landmarkY(d, l) - above - bounds(p).minY)
 
     /** Stretches the piece to [h] tall, keeping its top; a double knee keeps its sides on the seams. */
     fun setHeight(p: Piece, h: Float, d: Dims? = null): Piece {
         val b = bounds(p)
-        if (b.height <= 0f || h < 0.5f) return p
+        if (b.height <= 0f || h < 0.5f || h > MAX_SIZE || h.isNaN()) return p
         val k = h / b.height
         val pts = p.pts().map { Pt(it.x, b.minY + (it.y - b.minY) * k) }
         val hw = p.hardware.map { it.copy(y = b.minY + (it.y - b.minY) * k) }
@@ -337,7 +341,7 @@ object Pieces {
     /** Stretches the piece to [w] wide about its middle. */
     fun setWidth(p: Piece, w: Float): Piece {
         val b = bounds(p)
-        if (b.width <= 0f || w < 0.5f) return p
+        if (b.width <= 0f || w < 0.5f || w > MAX_SIZE || w.isNaN()) return p
         val k = w / b.width
         val cx = b.centre.x
         return p.copy(
@@ -485,7 +489,9 @@ object Pieces {
     fun patternLines(pts: List<Pt>, pattern: Pattern, spacing: Float): List<List<Pt>> {
         if (pattern == Pattern.NONE || pts.size < 3) return emptyList()
         val b = bounds(pts)
-        val s = spacing.coerceAtLeast(0.2f)
+        // Never more than a few thousand stitches, however big the piece or fine the spacing.
+        var s = spacing.coerceAtLeast(0.2f)
+        while ((b.width / s + 2) * (b.height / s + 2) > 2500f) s *= 1.25f
         val out = ArrayList<List<Pt>>()
         val x0 = floor(b.minX / s) * s
         val y0 = floor(b.minY / s) * s
