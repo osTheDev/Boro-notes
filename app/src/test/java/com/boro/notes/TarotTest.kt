@@ -1,6 +1,7 @@
 package com.boro.notes
 
 import com.boro.notes.tarot.Arcana
+import com.boro.notes.tarot.BACK_INKS
 import com.boro.notes.tarot.Suit
 import com.boro.notes.tarot.TAROT_DECK
 import com.boro.notes.tarot.TarotJson
@@ -129,5 +130,15 @@ class TarotTest {
         val bad = TarotJson.decode("""{"deck":[1,1,200],"placed":[{"card":99,"x":0.1,"y":0.1}]}""")
         assertEquals(listOf(1), bad.deck)
         assertTrue(bad.placed.isEmpty())
+    }
+
+    @Test
+    fun oldSavedMatsGetThe1909Back() {
+        val old = TarotJson.decode("""{"deck":[0,1,2],"back":4}""")
+        assertEquals(0, old.backArt)
+        assertEquals(4, old.back)
+        val dyed = TarotMat(backArt = -1)
+        assertEquals(-1, TarotJson.decode(TarotJson.encode(dyed)).backArt)
+        assertEquals(5, BACK_INKS.size)
     }
 }
