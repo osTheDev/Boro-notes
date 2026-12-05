@@ -382,7 +382,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     if (pressed.size >= 2 && vertex == null && !dragsPiece) {
                                         multi = true
                                         val c = event.calculateCentroid()
-                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 8f)
+                                        val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 5f)
                                         val k = newZoom / zoom
                                         pan = c - (c - pan) * k + event.calculatePan()
                                         zoom = newZoom
