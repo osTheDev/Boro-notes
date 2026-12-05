@@ -348,14 +348,14 @@ fun snapTo(v: Float, step: Float, lo: Float = 0f, hi: Float = 1f): Float {
 /**
  * Where tapping the deck deals the next card: the first spot, left to right then top to bottom,
  * on a grid of card-sized cells ([cellW], [cellH] as fractions of the mat) with no card already in
- * it. [startX] leaves room for the deck on the left.
+ * it. [startX] leaves room for the deck on the left; [startY] lines the top row up with the deck.
  */
-fun nextSlot(placed: List<MatCard>, cellW: Float, cellH: Float, startX: Float = 0f): Pair<Float, Float> {
+fun nextSlot(placed: List<MatCard>, cellW: Float, cellH: Float, startX: Float = 0f, startY: Float = 0f): Pair<Float, Float> {
     val cols = ((1f - startX) / cellW).toInt().coerceAtLeast(1)
-    val rows = (1f / cellH).toInt().coerceAtLeast(1)
+    val rows = ((1f - startY) / cellH).toInt().coerceAtLeast(1)
     for (r in 0 until rows) for (c in 0 until cols) {
         val x = startX + cellW * (c + 0.5f)
-        val y = cellH * (r + 0.5f)
+        val y = startY + cellH * (r + 0.5f)
         val taken = placed.any { kotlin.math.abs(it.x - x) < cellW / 2 && kotlin.math.abs(it.y - y) < cellH / 2 }
         if (!taken) return x to y
     }

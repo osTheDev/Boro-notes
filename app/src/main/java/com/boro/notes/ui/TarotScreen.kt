@@ -735,6 +735,8 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val deckCx = gap + cw / 2
         val deckCy = gap + ch / 2
         val startX = (cw + gap * 2) / matW
+        // Rows sit level with the deck: the top row's cards share its top edge.
+        val startY = gap / 2 / matH
         val current by rememberUpdatedState(mat)
 
         Canvas(Modifier.fillMaxSize().shadow(6.dp, MAT_SHAPE).clip(MAT_SHAPE)) {
@@ -769,7 +771,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 // (the left edge too, beside the deck), it just doesn't let a card hang off.
                 val step = (cw + gap) / 4f / matW
                 x = snapTo(x - startX, step, lo = -startX, hi = 1f - startX) + startX
-                y = snapTo(y, (ch + gap) / 4f / matH)
+                y = snapTo(y - startY, (ch + gap) / 4f / matH, lo = -startY, hi = 1f - startY) + startY
             }
             return x.coerceIn(halfW, 1f - halfW) to y.coerceIn(halfH, 1f - halfH)
         }
@@ -814,7 +816,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 }
                 .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
                     val m = current
-                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
+                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX, startY)
                     dealt = m.deck.lastOrNull()
                     vm.draw(slot.first, slot.second)
                 },
