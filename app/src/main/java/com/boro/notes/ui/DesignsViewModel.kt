@@ -215,9 +215,9 @@ class DesignsViewModel(
     }
 
     /** Starts a garment generated from your first profile (or standard sizes): the base is locked. */
-    fun createGarment(kind: GarmentKind, fit: Fit = kind.fits.first()) {
+    fun createGarment(kind: GarmentKind, fit: Fit = kind.fits.first(), fabric: Int? = null) {
         leaveCurrent()
-        val g = Garments.create(kind, fit, _profiles.value.firstOrNull())
+        val g = Garments.create(kind, fit, _profiles.value.firstOrNull(), fabric)
         viewModelScope.launch {
             val id = designs.create()
             designs.update(id) { it.copy(name = Garments.name(kind, g.fit), shapes = Garments.encode(g)) }

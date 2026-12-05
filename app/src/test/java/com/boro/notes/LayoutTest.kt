@@ -272,10 +272,16 @@ class CoverDesignsLayoutTest {
         rule.onNodeWithTag("wheel-CARPENTER-BASIC").assertIsDisplayed()
         rule.onNodeWithTag("wheel-JEAN-WIDE").performClick()
         rule.waitForIdle()
+        // Pick the fabric, then open.
+        rule.onNodeWithTag("wheel-fabric").assertIsDisplayed()
+        rule.onNodeWithTag("fabric-2").performClick()
+        rule.onNodeWithTag("wheel-open").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_EDITOR).assertIsDisplayed()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).assertIsDisplayed()
         rule.onNodeWithTag("navDesigns").assertDoesNotExist()
         assertEquals("Wide jeans", designsVm.garment.value!!.name)
+        assertEquals(2, designsVm.garment.value!!.garment.fabric)
         // Add a double knee: it's a layer, picked and ready to place by number.
         rule.onNodeWithTag("garment-add").performClick()
         rule.waitForIdle()
@@ -289,6 +295,10 @@ class CoverDesignsLayoutTest {
         val taller = designsVm.garment.value!!.garment.front.pieces.single()
         assertEquals(com.boro.notes.garment.Pieces.bounds(knee).height + 0.25f, com.boro.notes.garment.Pieces.bounds(taller).height, 0.01f)
         assertTrue(designsVm.garment.value!!.canUndo)
+        // One button turns the garment over.
+        rule.onNodeWithTag("garment-side-swap").performClick()
+        rule.waitForIdle()
+        assertEquals(com.boro.notes.garment.GarmentSide.BACK, designsVm.garment.value!!.side)
     }
 
     @Test

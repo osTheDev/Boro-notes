@@ -68,6 +68,10 @@ class GarmentTest {
         // The tweak rides on top of the new measurements.
         assertEquals(9.5f, Garments.dims(remeasured).hem, 0.01f)
         assertEquals(Garments.generated(jean).hem, Garments.dims(Garments.resetSizes(wider)).hem, 0.01f)
+        // Typing "3" on the way to "32" (or a silly number) never crashes.
+        listOf(0.5f, 3f, 5f, 400f).forEach { v ->
+            Garments.draw(Garments.create(GarmentKind.JEAN, Fit.WIDE, me.copy(body = me.body + ("inseam" to v) + ("frontRise" to v))), GarmentSide.FRONT)
+        }
         assertEquals(0.25f, Garments.snapToStep(0.3f, Units.IN), 0.001f)
         assertEquals("16¼", Garments.number(16.25f, Units.IN))
         assertEquals("40.6 cm", Garments.format(16f, Units.CM))
@@ -99,8 +103,8 @@ class GarmentTest {
         val up = Pieces.reorder(g2, GarmentSide.FRONT, patch, 1)
         assertEquals(listOf(knee, patch), up.front.pieces.map { it.id })
         val at = Pieces.bounds(p).centre
-        assertEquals(patch, Pieces.pieceAt(g2.front, at)?.id)
-        val hidden = Pieces.update(g2, GarmentSide.FRONT, patch) { it.copy(hidden = true) }
+        assertEquals(patch, Pieces.pieceAt(g1.front, at)?.id)
+        val hidden = Pieces.update(g1, GarmentSide.FRONT, patch) { it.copy(hidden = true) }
         assertNull(Pieces.pieceAt(hidden.front, at))
         assertTrue(Pieces.remove(g2, GarmentSide.FRONT, patch).front.pieces.none { it.id == patch })
     }
@@ -118,14 +122,90 @@ class GarmentTest {
         val b = Pieces.bounds(k)
         val withPoint = Pieces.insertPoint(k, Pt(b.centre.x, b.maxY + 0.1f), 0.5f)
         assertNotNull(withPoint)
-        assertEquals(5, withPoint!!.pts().size)
+        assertEquals(k.pts().size + 1, withPoint!!.pts().size)
         val i = Pieces.nearestVertex(withPoint, Pt(b.centre.x, b.maxY), 0.3f)!!
         val angled = Pieces.movePoint(withPoint, i, Pt(b.centre.x, b.maxY + 2f))
         assertEquals(b.maxY + 2f, Pieces.bounds(angled).maxY, 0.01f)
-        assertEquals(4, Pieces.removePoint(angled, i).pts().size)
+        assertEquals(k.pts().size, Pieces.removePoint(angled, i).pts().size)
         // Taller keeps the sides on the seams.
         val taller = Pieces.setHeight(k, 12f, d)
         taller.pts().forEach { pt -> assertTrue(seams.take(2).any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.01f }) }
+        // The classic carpenter knee: from just under the crotch to below the knee.
+        assertEquals(d.rise - 1f, b.minY, 0.01f)
+        assertTrue(b.maxY > d.kneeLine + 3f)
+        assertTrue(Pieces.isPlainKnee(k, d))
+        // Shortened from the bottom it is rebuilt seam to seam, so it still hugs the leg.
+        val short = Pieces.stretch(k, Side4.BOTTOM, d.kneeLine, d)
+        assertEquals(d.kneeLine, Pieces.bounds(short).maxY, 0.01f)
+        assertTrue(Pieces.isPlainKnee(short, d))
+        // Split into segments, both still on the seams and stacked.
+        val (split, bottomId) = Pieces.split(g, GarmentSide.FRONT, id, d.kneeLine)
+        assertNotNull(bottomId)
+        val (top, bottom) = split.front.pieces
+        assertEquals(d.kneeLine, Pieces.bounds(top).maxY, 0.01f)
+        assertEquals(d.kneeLine, Pieces.bounds(bottom).minY, 0.01f)
+        assertTrue(Pieces.isPlainKnee(top, d))
+        assertTrue(Pieces.isPlainKnee(bottom, d))
+        assertTrue(bottom.mirror)
+    }
+
+    @Test
+    fun roundPanelsStayRoundUntilUnlocked() {
+        val (g, id) = Pieces.addRound(jean, GarmentSide.FRONT)
+        val c = g.front.pieces.single { it.id == id }
+        assertTrue(c.round && c.keepRatio)
+        val b = Pieces.bounds(c)
+        assertEquals(b.width, b.height, 0.01f)
+        // Dragging one side grows it both ways.
+        val big = Pieces.bounds(Pieces.stretch(c, Side4.RIGHT, b.maxX + 2f))
+        assertEquals(big.width, big.height, 0.02f)
+        assertEquals(Pieces.bounds(Pieces.setWidth(c, 8f)).height, 8f, 0.02f)
+        // Unlocked, it stretches into an oval.
+        val oval = Pieces.bounds(Pieces.stretch(c.copy(keepRatio = false), Side4.BOTTOM, b.maxY + 3f))
+        assertEquals(b.width, oval.width, 0.01f)
+        assertEquals(b.height + 3f, oval.height, 0.01f)
+        // A rectangle panel becomes a circle and back.
+        val (g2, rid) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PANEL)
+        val rect = g2.front.pieces.single { it.id == rid }
+        val round = Pieces.setShape(rect, true)
+        assertTrue(round.round)
+        assertEquals(Pieces.bounds(round).width, Pieces.bounds(round).height, 0.01f)
+        assertEquals(4, Pieces.setShape(round, false).pts().size)
+        // Each piece only takes what suits it: round panels have no opening or hardware, pockets no blanket edge.
+        assertEquals(listOf(Side4.NONE), Pieces.openings(c))
+        assertEquals(Side4.NONE, Pieces.opening(c.copy(opening = Side4.TOP)))
+        assertTrue(Pieces.toggleHardware(c, Pt(b.maxX, b.centre.y), DotKind.RIVET, 0.6f).hardware.isEmpty())
+        assertTrue(Pieces.takesBlanket(c))
+        val (g3, pid) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PATCH)
+        val pocket = g3.front.pieces.single { it.id == pid }
+        assertEquals(Side4.TOP, Pieces.opening(pocket))
+        assertFalse(Pieces.takesBlanket(pocket))
+        // Old sashiko patches and knee patches aren't offered any more.
+        assertTrue(PieceKind.entries.filter { it.inMenu }.none { it == PieceKind.SASHIKO || it == PieceKind.KNEE_PATCH })
+    }
+
+    @Test
+    fun sidesStretchAndPatternsScale() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PANEL)
+        val p = g.front.pieces.single { it.id == id }
+        val b = Pieces.bounds(p)
+        val longer = Pieces.stretch(p, com.boro.notes.garment.Side4.BOTTOM, b.maxY + 2f)
+        assertEquals(b.height + 2f, Pieces.bounds(longer).height, 0.01f)
+        assertEquals(b.minY, Pieces.bounds(longer).minY, 0.01f)
+        val wider = Pieces.stretch(p, com.boro.notes.garment.Side4.LEFT, b.minX - 1f)
+        assertEquals(b.width + 1f, Pieces.bounds(wider).width, 0.01f)
+        assertEquals(b.maxX, Pieces.bounds(wider).maxX, 0.01f)
+        // Never inside out.
+        assertTrue(Pieces.bounds(Pieces.stretch(p, com.boro.notes.garment.Side4.TOP, b.maxY + 5f)).height >= 0.5f - 0.01f)
+        // A double knee has no side handles (its sides sit on the seams).
+        val (g2, k) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
+        assertEquals(2, Pieces.sideHandles(g2.front.pieces.single { it.id == k }).size)
+        // Patterns start at their own spacing and scale from there.
+        val sashiko = Pieces.setPattern(p, Pattern.JUJI)
+        assertEquals(Pattern.JUJI.spacing, sashiko.spacing, 0.001f)
+        val large = Pieces.setScale(sashiko, com.boro.notes.garment.PatternScale.L)
+        assertEquals(Pattern.JUJI.spacing * 1.5f, large.spacing, 0.001f)
+        assertEquals(com.boro.notes.garment.PatternScale.L, Pieces.scaleOf(large))
     }
 
     @Test
@@ -169,6 +249,9 @@ class GarmentTest {
         assertTrue(Pieces.blanketTicks(sq).size >= 40)
         Pattern.entries.filter { it != Pattern.NONE }.forEach { assertTrue(it.name, Pieces.patternLines(sq, it, 1f).isNotEmpty()) }
         assertTrue(Pieces.patternLines(sq, Pattern.NONE, 1f).isEmpty())
+        // However fine the spacing, the stitch count stays bounded.
+        val big = listOf(Pt(0f, 0f), Pt(40f, 0f), Pt(40f, 40f), Pt(0f, 40f))
+        assertTrue(Pieces.patternLines(big, Pattern.JUJI, 0.2f).size <= 6000)
     }
 
     @Test
@@ -184,7 +267,7 @@ class GarmentTest {
         assertEquals(jean, Garments.fill(jean, GarmentSide.FRONT, Pt(40f, 40f), 2))
         // A double knee across the leg makes the panel above it smaller.
         val (withKnee, _) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
-        val smaller = Garments.panel(withKnee, GarmentSide.FRONT, at)!!
+        val smaller = Garments.panel(withKnee, GarmentSide.FRONT, Pt(5f, d.rise + 3f))!!
         val area = { p: List<Pt> -> abs(p.indices.sumOf { i -> val a = p[i]; val b = p[(i + 1) % p.size]; (a.x * b.y - b.x * a.y).toDouble() }) / 2 }
         assertTrue(area(smaller) < area(panel!!) * 0.8)
     }
