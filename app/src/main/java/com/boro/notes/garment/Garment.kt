@@ -118,6 +118,8 @@ data class Garment(
     /** Your typed changes to the generated sizes: flat inches added per [Dims] key. */
     val tweaks: Map<String, Float> = emptyMap(),
     val features: Features = Features(),
+    /** The garment's own fabric (an index into FABRICS), or null for a plain line drawing. */
+    val fabric: Int? = null,
     val front: SideArt = SideArt(),
     val back: SideArt = SideArt(),
     val units: Units = Units.IN,
@@ -190,7 +192,8 @@ object Garments {
     fun name(kind: GarmentKind, fit: Fit) = if (kind.fits.size > 1) "${fit.label} ${kind.label.lowercase()}" else kind.label
 
     /** A new garment generated from [profile] (or standard sizes). */
-    fun create(kind: GarmentKind, fit: Fit, profile: Profile?): Garment = Garment(
+    fun create(kind: GarmentKind, fit: Fit, profile: Profile?, fabric: Int? = null): Garment = Garment(
+        fabric = fabric,
         kind = kind,
         fit = if (fit in kind.fits) fit else kind.fits.first(),
         body = profile?.body ?: emptyMap(),

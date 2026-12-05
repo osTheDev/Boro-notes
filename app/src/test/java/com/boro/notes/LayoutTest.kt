@@ -272,10 +272,16 @@ class CoverDesignsLayoutTest {
         rule.onNodeWithTag("wheel-CARPENTER-BASIC").assertIsDisplayed()
         rule.onNodeWithTag("wheel-JEAN-WIDE").performClick()
         rule.waitForIdle()
+        // Pick the fabric, then open.
+        rule.onNodeWithTag("wheel-fabric").assertIsDisplayed()
+        rule.onNodeWithTag("fabric-2").performClick()
+        rule.onNodeWithTag("wheel-open").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_EDITOR).assertIsDisplayed()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).assertIsDisplayed()
         rule.onNodeWithTag("navDesigns").assertDoesNotExist()
         assertEquals("Wide jeans", designsVm.garment.value!!.name)
+        assertEquals(2, designsVm.garment.value!!.garment.fabric)
         // Add a double knee: it's a layer, picked and ready to place by number.
         rule.onNodeWithTag("garment-add").performClick()
         rule.waitForIdle()

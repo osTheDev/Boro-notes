@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -160,6 +161,8 @@ private fun DrawScope.drawGarment(
     selected: String? = null,
     showPoints: Boolean = false,
     text: TextMeasurer? = null,
+    fabric: Int? = null,
+    handles: List<Pt> = emptyList(),
 ) {
     fun px(p: Pt) = Offset(origin.x + p.x * scale, origin.y + p.y * scale)
     fun path(pts: List<Pt>, closed: Boolean) = Path().apply {
@@ -170,6 +173,8 @@ private fun DrawScope.drawGarment(
     }
     val w = density * lineScale
     val dash = PathEffect.dashPathEffect(floatArrayOf(4f * w, 3f * w))
+    // The garment's own fabric under everything, then panel fills.
+    fabric?.let { FABRICS.getOrNull(it) }?.let { f -> d.lines.firstOrNull { it.kind == LineKind.OUTLINE }?.let { fillFabric(path(it.pts, true), f, density * 0.9f) } }
     panels.forEach { (poly, fabric) -> FABRICS.getOrNull(fabric)?.let { fillFabric(path(poly, true), it, density * 0.9f) } }
     d.lines.forEach { l ->
         when (l.kind) {
@@ -192,7 +197,13 @@ private fun DrawScope.drawGarment(
     }
     d.dots.forEach { dot -> drawDot(px(dot.at), dot.r * scale, dot.kind, inks, w) }
     art.pieces.filter { !it.hidden }.forEach { p ->
-        drawPiece(p, ::px, ::path, scale, inks, w, dash, selected = p.id == selected, showPoints = showPoints && p.id == selected)
+        drawPiece(p, ::px, scale, origin, inks, w, selected = p.id == selected, showPoints = showPoints && p.id == selected)
+    }
+    // Resize handles: a bar on the middle of each side of the picked piece.
+    handles.forEach { h ->
+        val c = px(h)
+        drawRoundRect(Color.White, Offset(c.x - 9f * density, c.y - 9f * density), androidx.compose.ui.geometry.Size(18f * density, 18f * density), androidx.compose.ui.geometry.CornerRadius(5f * density))
+        drawRoundRect(inks.select, Offset(c.x - 6f * density, c.y - 6f * density), androidx.compose.ui.geometry.Size(12f * density, 12f * density), androidx.compose.ui.geometry.CornerRadius(3f * density))
     }
 }
 
@@ -213,44 +224,84 @@ private fun DrawScope.drawDot(c: Offset, r: Float, kind: DotKind, inks: Inks, w:
     }
 }
 
+/** A piece's shapes in inches, built once per change of the piece and reused every frame. */
+private class PieceGeo(p: Piece) {
+    val outlines = Pieces.outlines(p)
+    val fills = outlines.map { path(it, true) }
+    val clips = outlines.map { path(Pieces.inset(it, 0.12f), true) }
+    val pattern: Path? = if (p.pattern == Pattern.NONE) null else Path().apply {
+        outlines.forEach { o -> Pieces.patternLines(o, p.pattern, p.spacing).forEach { addLines(this, it, false) } }
+    }
+    val bands = Path()
+    val stitches = Path()
+    val ticks = Path()
+    val outline = Path().apply { outlines.forEach { addLines(this, it, true) } }
+
+    init {
+        outlines.forEach { pts ->
+            val edge = Pieces.edgeFacing(pts, p.opening)
+            if (edge >= 0) {
+                addLines(bands, Pieces.openingBand(pts, edge), true)
+                val inner = Pieces.inset(pts, 0.6f)
+                addLines(stitches, listOf(inner[edge], inner[(edge + 1) % pts.size]), false)
+            }
+            for (k in 1..p.topstitch) addLines(stitches, Pieces.inset(pts, 0.14f * k), true)
+            if (p.blanket) Pieces.blanketTicks(pts).forEach { (a, b) -> ticks.moveTo(a.x, a.y); ticks.lineTo(b.x, b.y) }
+        }
+    }
+
+    companion object {
+        fun path(pts: List<Pt>, closed: Boolean) = Path().apply { addLines(this, pts, closed) }
+
+        fun addLines(path: Path, pts: List<Pt>, closed: Boolean) {
+            if (pts.isEmpty()) return
+            path.moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+            if (closed) path.close()
+        }
+
+        private val cache = object : LinkedHashMap<Piece, PieceGeo>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Piece, PieceGeo>?) = size > 96
+        }
+
+        fun of(p: Piece): PieceGeo = synchronized(cache) { cache.getOrPut(p) { PieceGeo(p) } }
+    }
+}
+
+/** Draws a piece from its cached shapes, scaled from inches onto the canvas in one transform. */
 private fun DrawScope.drawPiece(
     p: Piece,
     px: (Pt) -> Offset,
-    path: (List<Pt>, Boolean) -> Path,
     scale: Float,
+    origin: Offset,
     inks: Inks,
     w: Float,
-    dash: PathEffect,
     selected: Boolean,
     showPoints: Boolean,
 ) {
-    Pieces.outlines(p).forEach { pts ->
-        val outline = path(pts, true)
-        // A piece covers what's under it, like real cloth.
-        val fabric = p.fabric?.let { FABRICS.getOrNull(it) }
-        if (fabric != null) fillFabric(outline, fabric, density * 0.9f) else drawPath(outline, inks.paper)
-        if (p.pattern != Pattern.NONE) {
-            val thread = if (p.pattern.sashiko) SASHIKO_THREAD else TOPSTITCH
-            clipPath(path(Pieces.inset(pts, 0.12f), true)) {
-                Pieces.patternLines(pts, p.pattern, p.spacing).forEach { l ->
-                    drawPath(path(l, false), thread, style = Stroke(1.1f * w, cap = StrokeCap.Round, pathEffect = if (p.pattern.sashiko) null else dash))
+    val geo = PieceGeo.of(p)
+    // Line widths and dashes are set in screen pixels, so divide by the scale inside the transform.
+    val k = 1f / scale
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4f * w * k, 3f * w * k))
+    withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
+        geo.fills.forEachIndexed { i, fill ->
+            // A piece covers what's under it, like real cloth.
+            val fabric = p.fabric?.let { FABRICS.getOrNull(it) }
+            if (fabric != null) fillFabric(fill, fabric, density * 0.9f * k) else drawPath(fill, inks.paper)
+            geo.pattern?.let { pat ->
+                clipPath(geo.clips[i]) {
+                    drawPath(
+                        pat, if (p.pattern.sashiko) SASHIKO_THREAD else TOPSTITCH,
+                        style = Stroke(1.1f * w * k, cap = StrokeCap.Round, pathEffect = if (p.pattern.sashiko) null else dash),
+                    )
                 }
             }
         }
-        val edge = Pieces.edgeFacing(pts, p.opening)
-        if (edge >= 0) {
-            // A shadow inside the edge and an extra row of stitching: a hemmed opening, not a sealed patch.
-            drawPath(path(Pieces.openingBand(pts, edge), true), Color.Black.copy(alpha = 0.38f))
-            val inner = Pieces.inset(pts, 0.6f)
-            drawPath(path(listOf(inner[edge], inner[(edge + 1) % pts.size]), false), TOPSTITCH, style = Stroke(1.1f * w, pathEffect = dash))
-        }
-        for (k in 1..p.topstitch) {
-            drawPath(path(Pieces.inset(pts, 0.14f * k), true), TOPSTITCH, style = Stroke(1.1f * w, pathEffect = dash))
-        }
-        if (p.blanket) {
-            Pieces.blanketTicks(pts).forEach { (a, b) -> drawLine(SASHIKO_THREAD, px(a), px(b), strokeWidth = 1.1f * w, cap = StrokeCap.Round) }
-        }
-        drawPath(outline, if (selected) inks.select else inks.line, style = Stroke((if (selected) 2.6f else 1.6f) * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // A shadow inside an opening edge plus its stitching: a hemmed opening, not a sealed patch.
+        drawPath(geo.bands, Color.Black.copy(alpha = 0.38f))
+        drawPath(geo.stitches, TOPSTITCH, style = Stroke(1.1f * w * k, pathEffect = dash))
+        drawPath(geo.ticks, SASHIKO_THREAD, style = Stroke(1.1f * w * k, cap = StrokeCap.Round))
+        drawPath(geo.outline, if (selected) inks.select else inks.line, style = Stroke((if (selected) 2.6f else 1.6f) * w * k, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
     Pieces.hardware(p).forEach { h ->
         val r = when (h.kind) { DotKind.SNAP -> 0.32f; DotKind.BUTTON -> 0.3f; DotKind.RIVET -> 0.15f }
@@ -274,7 +325,7 @@ fun GarmentPreview(g: Garment, modifier: Modifier, ink: Color = Color(0xFF2B2B2B
         val b = d.bounds
         val scale = minOf(size.width / b.width, size.height / b.height)
         val origin = Offset((size.width - b.width * scale) / 2 - b.minX * scale, (size.height - b.height * scale) / 2 - b.minY * scale)
-        drawGarment(d, g.art(side), panels, scale, origin, Inks(ink, paper, ink.copy(alpha = 0.3f), ink), lineScale = 0.6f)
+        drawGarment(d, g.art(side), panels, scale, origin, Inks(ink, paper, ink.copy(alpha = 0.3f), ink), lineScale = 0.6f, fabric = g.fabric)
     }
 }
 
@@ -303,7 +354,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     var pan by remember { mutableStateOf(Offset.Zero) }
     var confirmDelete by remember { mutableStateOf(false) }
     var chip by remember { mutableStateOf<String?>(null) }
-    val drawing = remember(g, side) { Garments.draw(g, side) }
+    // The base only changes with sizes and features, not with pieces, so dragging a piece doesn't redraw it.
+    val baseKey = g.copy(front = com.boro.notes.garment.SideArt(), back = com.boro.notes.garment.SideArt())
+    val drawing = remember(baseKey, side) { Garments.draw(g, side) }
     val panels = rememberPanels(g, side)
     val text = rememberTextMeasurer()
     val current by rememberUpdatedState(g)
@@ -369,17 +422,19 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                 val piece = currentSelected?.takeIf { !it.locked }
                                 // What a drag does: move a point, move the piece, or pan.
                                 val vertex = if (tool == GTool.POINTS && piece != null && !removePoints) Pieces.nearestVertex(piece, start, tol) else null
+                                // A side handle (Move tool): drag it to lengthen or widen the piece from that side.
+                                val sideHandle = if (tool == GTool.MOVE && piece != null) Pieces.sideHandles(piece).filter { it.second.dist(start) <= tol * 1.1f }.minByOrNull { it.second.dist(start) }?.first else null
                                 val onPiece = piece != null && Pieces.outlines(piece).any { com.boro.notes.studio.Pad.contains(it, start) }
                                 val mirrored = piece != null && piece.mirror && !com.boro.notes.studio.Pad.contains(piece.pts(), start)
-                                val dragsPiece = tool == GTool.MOVE && onPiece
-                                if (vertex != null || dragsPiece) vm.garmentCheckpoint()
+                                val dragsPiece = tool == GTool.MOVE && onPiece && sideHandle == null
+                                if (vertex != null || dragsPiece || sideHandle != null) vm.garmentCheckpoint()
                                 var multi = false
                                 var moved = false
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressed = event.changes.filter { it.pressed }
                                     if (pressed.isEmpty()) break
-                                    if (pressed.size >= 2 && vertex == null && !dragsPiece) {
+                                    if (pressed.size >= 2 && vertex == null && !dragsPiece && sideHandle == null) {
                                         multi = true
                                         val c = event.calculateCentroid()
                                         val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 5f)
@@ -395,6 +450,15 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     if (multi || !moved) continue
                                     val at = inches(ch.position)
                                     when {
+                                        sideHandle != null -> {
+                                            val horizontal = sideHandle == Side4.LEFT || sideHandle == Side4.RIGHT
+                                            val v = Garments.snapToStep(if (horizontal) at.x else at.y, units)
+                                            val stretched = Pieces.stretch(piece!!, sideHandle, v, drawing.dims)
+                                            updatePiece(record = false) { stretched }
+                                            val b = Pieces.bounds(stretched)
+                                            chip = if (horizontal) "Width " + Garments.number(b.width, units) + " " + units.label
+                                            else "Height " + Garments.number(b.height, units) + " " + units.label
+                                        }
                                         vertex != null -> {
                                             val pts = piece!!.pts()
                                             val n = listOf(pts[(vertex - 1 + pts.size) % pts.size], pts[(vertex + 1) % pts.size])
@@ -437,13 +501,14 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 ) {
                     drawGarment(
                         drawing, art, panels, scale, origin, inks,
-                        selected = selectedId, showPoints = tool == GTool.POINTS || tool == GTool.MOVE, text = text,
+                        selected = selectedId, showPoints = tool == GTool.POINTS, text = text, fabric = g.fabric,
+                        handles = if (tool == GTool.MOVE && selected != null && !selected.locked) Pieces.sideHandles(selected).map { it.second } else emptyList(),
                     )
                 }
                 val hint = chip ?: when {
                     selected?.locked == true -> "This layer is locked · unlock it in Layers"
                     tool == GTool.MOVE && selected == null -> "Tap a piece to pick it · Add piece to start · pinch to zoom"
-                    tool == GTool.MOVE -> "Drag the piece · it snaps to ¼ in"
+                    tool == GTool.MOVE -> "Drag the piece, or a side handle to lengthen or widen it"
                     tool == GTool.POINTS && selected == null -> "Pick a piece to change its points"
                     tool == GTool.POINTS && removePoints -> "Tap a point to take it away"
                     tool == GTool.POINTS -> "Drag a point (it squares up and snaps to seams) · tap an edge to add one"
@@ -586,6 +651,12 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                 ChoiceChips(g.kind.fits.map { it.label }, g.kind.fits.indexOf(g.fit), "garment-fit") { i -> vm.changeGarment { it.copy(fit = g.kind.fits[i]) } }
                             }
                         }
+                        PopupSection("Garment fabric") {
+                            Column {
+                                FabricDots(g.fabric ?: -1) { f -> vm.changeGarment { it.copy(fabric = f) } }
+                                if (g.fabric != null) TextButton(onClick = { vm.changeGarment { it.copy(fabric = null) } }) { Text("No fabric (line drawing)") }
+                            }
+                        }
                         PopupSection("Units") {
                             ChoiceChips(Units.entries.map { it.label }, units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
                         }
@@ -695,14 +766,18 @@ private fun PieceSettings(
     }
     PopupSection("Quilting") {
         val quilts = Pattern.entries.filter { !it.sashiko }
-        ChoiceChips(quilts.map { it.label }, quilts.indexOf(p.pattern), "piece-quilt") { i -> onChange { it.copy(pattern = quilts[i]) } }
+        ChoiceChips(quilts.map { it.label }, quilts.indexOf(p.pattern), "piece-quilt") { i -> onChange { Pieces.setPattern(it, quilts[i]) } }
     }
     PopupSection("Sashiko") {
         val sashiko = Pattern.entries.filter { it.sashiko }
-        ChoiceChips(sashiko.map { it.label }, sashiko.indexOf(p.pattern), "piece-sashiko") { i -> onChange { it.copy(pattern = sashiko[i]) } }
+        ChoiceChips(sashiko.map { it.label }, sashiko.indexOf(p.pattern), "piece-sashiko") { i -> onChange { Pieces.setPattern(it, sashiko[i]) } }
     }
     if (p.pattern != Pattern.NONE) {
-        NumberStepper("Pattern spacing", p.spacing, units, "piece-spacing") { v -> onChange { it.copy(spacing = v.coerceIn(0.25f, 6f)) } }
+        PopupSection("Pattern scale") {
+            ChoiceChips(com.boro.notes.garment.PatternScale.entries.map { it.label }, Pieces.scaleOf(p).ordinal, "piece-scale") { i ->
+                onChange { Pieces.setScale(it, com.boro.notes.garment.PatternScale.entries[i]) }
+            }
+        }
     }
     ToggleRow("Blanket stitch edge", "Like a sashiko patch", p.blanket, "piece-blanket") { v -> onChange { it.copy(blanket = v) } }
     if (p.hardware.isNotEmpty()) {

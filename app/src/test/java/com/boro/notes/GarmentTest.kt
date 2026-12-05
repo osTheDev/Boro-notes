@@ -133,6 +133,30 @@ class GarmentTest {
     }
 
     @Test
+    fun sidesStretchAndPatternsScale() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PANEL)
+        val p = g.front.pieces.single { it.id == id }
+        val b = Pieces.bounds(p)
+        val longer = Pieces.stretch(p, com.boro.notes.garment.Side4.BOTTOM, b.maxY + 2f)
+        assertEquals(b.height + 2f, Pieces.bounds(longer).height, 0.01f)
+        assertEquals(b.minY, Pieces.bounds(longer).minY, 0.01f)
+        val wider = Pieces.stretch(p, com.boro.notes.garment.Side4.LEFT, b.minX - 1f)
+        assertEquals(b.width + 1f, Pieces.bounds(wider).width, 0.01f)
+        assertEquals(b.maxX, Pieces.bounds(wider).maxX, 0.01f)
+        // Never inside out.
+        assertTrue(Pieces.bounds(Pieces.stretch(p, com.boro.notes.garment.Side4.TOP, b.maxY + 5f)).height >= 0.5f - 0.01f)
+        // A double knee has no side handles (its sides sit on the seams).
+        val (g2, k) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
+        assertEquals(2, Pieces.sideHandles(g2.front.pieces.single { it.id == k }).size)
+        // Patterns start at their own spacing and scale from there.
+        val sashiko = Pieces.setPattern(p, Pattern.JUJI)
+        assertEquals(Pattern.JUJI.spacing, sashiko.spacing, 0.001f)
+        val large = Pieces.setScale(sashiko, com.boro.notes.garment.PatternScale.L)
+        assertEquals(Pattern.JUJI.spacing * 1.5f, large.spacing, 0.001f)
+        assertEquals(com.boro.notes.garment.PatternScale.L, Pieces.scaleOf(large))
+    }
+
+    @Test
     fun draggedPointsSquareUpAndSnapToSeams() {
         val d = Garments.dims(jean)
         val y = d.kneeLine - 4f

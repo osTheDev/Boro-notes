@@ -30,15 +30,18 @@ enum class PieceKind(val label: String) {
 
 /** Stitching drawn inside a piece: quilting or sashiko. */
 @Serializable
-enum class Pattern(val label: String, val sashiko: Boolean = false) {
+enum class Pattern(val label: String, val sashiko: Boolean = false, val spacing: Float = 1.25f) {
     NONE("None"),
-    DIAMOND("Diamond quilt"),
-    LINES("Line quilt"),
-    GRID("Grid quilt"),
-    JUJI("Crosses", sashiko = true),
-    HITOMEZASHI("Hitomezashi", sashiko = true),
-    WAVES("Waves", sashiko = true),
+    DIAMOND("Diamond quilt", spacing = 2f),
+    LINES("Line quilt", spacing = 1.25f),
+    GRID("Grid quilt", spacing = 1.5f),
+    JUJI("Crosses", sashiko = true, spacing = 0.5f),
+    HITOMEZASHI("Hitomezashi", sashiko = true, spacing = 0.4f),
+    WAVES("Waves", sashiko = true, spacing = 0.6f),
 }
+
+/** How big a pattern is drawn, as a multiple of its own spacing. */
+enum class PatternScale(val label: String, val k: Float) { XS("Tiny", 0.5f), S("Small", 0.75f), M("Medium", 1f), L("Large", 1.5f), XL("Huge", 2f) }
 
 /** Which edge of a piece is a hemmed opening (a pocket mouth). */
 @Serializable
@@ -129,12 +132,12 @@ object Pieces {
             PieceKind.KNEE -> Piece(id, kind.label, kind, flat(kneePanel(d, k - 5f, k + 4f)), mirror = true)
             PieceKind.KNEE_PATCH -> {
                 val cx = mid(k)
-                Piece(id, kind.label, kind, flat(clipped(cx - 3.25f, k - 2.75f, cx + 3.25f, k + 2.75f, 0.9f)), pattern = Pattern.LINES, spacing = 0.75f)
+                Piece(id, kind.label, kind, flat(clipped(cx - 3.25f, k - 2.75f, cx + 3.25f, k + 2.75f, 0.9f)), pattern = Pattern.LINES, spacing = Pattern.LINES.spacing)
             }
             PieceKind.SASHIKO -> {
                 val c = Pt(mid(k - 8f), k - 8f)
                 val pts = (0 until 24).map { i -> val a = i * 2 * PI / 24; Pt(c.x + 2f * cos(a).toFloat(), c.y + 2f * sin(a).toFloat()) }
-                Piece(id, kind.label, kind, flat(pts), fabric = 0, pattern = Pattern.JUJI, spacing = 0.6f, topstitch = 0, blanket = true)
+                Piece(id, kind.label, kind, flat(pts), fabric = 0, pattern = Pattern.JUJI, spacing = Pattern.JUJI.spacing, topstitch = 0, blanket = true)
             }
         }
     }
@@ -349,6 +352,42 @@ object Pieces {
             hardware = p.hardware.map { it.copy(x = cx + (it.x - cx) * k) },
         )
     }
+
+    /** Picks a pattern at its own natural spacing. */
+    fun setPattern(p: Piece, pattern: Pattern): Piece = p.copy(pattern = pattern, spacing = pattern.spacing)
+
+    fun setScale(p: Piece, scale: PatternScale): Piece = p.copy(spacing = p.pattern.spacing * scale.k)
+
+    /** The scale nearest the piece's spacing. */
+    fun scaleOf(p: Piece): PatternScale = PatternScale.entries.minBy { abs(p.pattern.spacing * it.k - p.spacing) }
+
+    /** The middle of each side of the piece, for the resize handles. */
+    fun sideHandles(p: Piece): List<Pair<Side4, Pt>> {
+        val b = bounds(p)
+        val c = b.centre
+        val sides = listOf(Side4.TOP to Pt(c.x, b.minY), Side4.BOTTOM to Pt(c.x, b.maxY))
+        return if (p.kind == PieceKind.KNEE) sides else sides + listOf(Side4.LEFT to Pt(b.minX, c.y), Side4.RIGHT to Pt(b.maxX, c.y))
+    }
+
+    /** Drags one side of the piece to [to] (y for top/bottom, x for left/right); the opposite side stays put. */
+    fun stretch(p: Piece, side: Side4, to: Float, d: Dims? = null): Piece {
+        val b = bounds(p)
+        fun along(v: Float, lo: Float, hi: Float, newLo: Float, newHi: Float) = if (hi - lo < 1e-4f) v else newLo + (v - lo) * (newHi - newLo) / (hi - lo)
+        val min = 0.5f
+        val out = when (side) {
+            Side4.TOP -> { val t = to.coerceIn(b.maxY - MAX_SIZE, b.maxY - min); mapPts(p, { it }, { along(it, b.minY, b.maxY, t, b.maxY) }) }
+            Side4.BOTTOM -> { val t = to.coerceIn(b.minY + min, b.minY + MAX_SIZE); mapPts(p, { it }, { along(it, b.minY, b.maxY, b.minY, t) }) }
+            Side4.LEFT -> { val t = to.coerceIn(b.maxX - MAX_SIZE, b.maxX - min); mapPts(p, { along(it, b.minX, b.maxX, t, b.maxX) }, { it }) }
+            Side4.RIGHT -> { val t = to.coerceIn(b.minX + min, b.minX + MAX_SIZE); mapPts(p, { along(it, b.minX, b.maxX, b.minX, t) }, { it }) }
+            Side4.NONE -> p
+        }
+        return if (p.kind == PieceKind.KNEE && d != null) onSeams(out, d) else out
+    }
+
+    private fun mapPts(p: Piece, fx: (Float) -> Float, fy: (Float) -> Float): Piece = p.copy(
+        points = flat(p.pts().map { Pt(fx(it.x), fy(it.y)) }),
+        hardware = p.hardware.map { it.copy(x = fx(it.x), y = fy(it.y)) },
+    )
 
     /** Puts points that were on a leg seam back on it (after the piece is stretched). */
     private fun onSeams(p: Piece, d: Dims): Piece {
