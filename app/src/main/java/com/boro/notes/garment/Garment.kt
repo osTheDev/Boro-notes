@@ -301,7 +301,7 @@ object Garments {
     private data class LegShape(val outThigh: Float, val inThigh: Float, val outKnee: Float, val inKnee: Float, val outHem: Float, val inHem: Float)
 
     private fun legShape(d: Dims): LegShape {
-        val outThigh = d.hip / 2f - 0.25f
+        val outThigh = d.hip / 2f
         val inThigh = max(0.2f, outThigh - d.thigh)
         val c = (outThigh + inThigh) / 2f
         val hemC = max(c, d.hem / 2f + 0.25f)
@@ -374,7 +374,26 @@ object Garments {
     fun mirror(pts: List<Pt>) = pts.map { Pt(-it.x, it.y) }
 
     /** The right leg's outseam and inseam as drawn, top to bottom. */
-    fun outseam(d: Dims) = smooth(outBase(d))
+    /**
+     * The right outseam as drawn: a hip curve from the waist that arrives at the seat running
+     * straight down (no shoulder or kink), then a smooth leg.
+     */
+    fun outseam(d: Dims): List<Pt> {
+        val b = outBase(d)
+        val w = b[0]
+        val h = b[1]
+        val c1 = Pt(w.x + (h.x - w.x) * 0.45f, h.y * 0.25f)
+        val c2 = Pt(h.x, h.y * 0.55f)
+        val hipCurve = (0..14).map { k ->
+            val t = k / 14f
+            val u = 1 - t
+            Pt(
+                u * u * u * w.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * h.x,
+                u * u * u * w.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * h.y,
+            )
+        }
+        return hipCurve + smooth(b.drop(1)).drop(1)
+    }
     fun inseamLine(d: Dims) = smooth(inBase(d))
 
     /** The leg seams a piece can snap to or follow: right out, right in, left out, left in. */

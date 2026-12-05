@@ -240,7 +240,7 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
                             .clickable { vm.open(design.id) }
                             .testTag("$TAG_DESIGN_PREFIX${design.id}"),
                     ) {
-                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(0.75f))
+                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f))
                         Text(
                             design.name.ifBlank { "Untitled design" },
                             style = MaterialTheme.typography.titleSmall,
