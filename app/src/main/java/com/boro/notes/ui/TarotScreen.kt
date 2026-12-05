@@ -6,6 +6,8 @@ import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,7 +56,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -188,7 +189,7 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        TarotBar(mode, onMode = { mode = it }, mat = mat, vm = vm, onBack = if (open != null) ({ detail = null }) else null) {
+        TarotBar(mode, onMode = { mode = it }, mat = mat, vm = vm, wide = wide, onBack = if (open != null) ({ detail = null }) else null) {
             if (open != null) {
                 Text(
                     "${pager.currentPage + 1} of ${cards.size}",
@@ -270,6 +271,7 @@ private fun TarotBar(
     onMode: (TarotMode) -> Unit,
     mat: TarotMat,
     vm: TarotViewModel,
+    wide: Boolean = true,
     onBack: (() -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
@@ -291,6 +293,7 @@ private fun TarotBar(
             ToolButton(Icons.Filled.GridView, "Cards", TAG_TAROT_MODE_CARDS, selected = mode == TarotMode.CARDS) { onMode(TarotMode.CARDS) }
             ToolButton(Icons.Filled.Dashboard, "Mat", TAG_TAROT_MODE_MAT, selected = mode == TarotMode.MAT) { onMode(TarotMode.MAT) }
         }
+        if (mode == TarotMode.MAT) MatQuickActions(mat, vm, labelled = wide)
         Spacer(Modifier.weight(1f))
         trailing()
         if (mode == TarotMode.MAT) MatTools(mat, vm)
@@ -299,27 +302,43 @@ private fun TarotBar(
 
 private val DYE_LONGS: List<Long> get() = PUNCH_COLORS.map { it.toArgb().toLong() and 0xFFFFFFFFL }
 
+/** The most used deck actions sit in the bar itself, one tap each (app-wide rule: no menu for everyday actions). */
+@Composable
+private fun MatQuickActions(mat: TarotMat, vm: TarotViewModel, labelled: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    @Composable
+    fun Action(icon: ImageVector, label: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
+        if (labelled) {
+            FilledTonalButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.padding(start = 8.dp).height(40.dp).testTag(tag)) {
+                Icon(icon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(label, maxLines = 1)
+            }
+        } else {
+            IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(tag)) { Icon(icon, label, tint = if (enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.38f)) }
+        }
+    }
+    Spacer(Modifier.width(4.dp))
+    Action(Icons.Filled.Shuffle, "Shuffle", "tarotShuffle", enabled = mat.deck.size > 1) { vm.shuffle() }
+    Action(Icons.Filled.Refresh, "Gather & shuffle", "tarotGather", enabled = mat.placed.isNotEmpty()) { vm.gather() }
+}
+
 @Composable
 private fun MatTools(mat: TarotMat, vm: TarotViewModel) {
-    val accent = Color(0xFF7A3E6E)
-    ToolPopup(Icons.Filled.Style, "Deck", "tarotDeckTool", accent = accent) { close ->
+    ToolPopup(Icons.Filled.Settings, "Settings", "tarotSettingsTool", accent = Color(0xFF2D7C7A)) { close ->
         Text(
             "${mat.deck.size} in the deck · ${mat.placed.size} on the mat",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
-        ActionRow(Icons.Filled.Shuffle, "Shuffle the deck", "tarotShuffle", enabled = mat.deck.size > 1) { vm.shuffle(); close() }
-        ActionRow(Icons.Filled.Refresh, "Gather every card and shuffle", "tarotGather") { vm.gather(); close() }
-        ToggleRow("Reversals", "Shuffling turns some cards upside down", mat.reversals, "tarotReversals") { on -> vm.change { it.copy(reversals = on) } }
-        ToggleRow("Deal face up", "Otherwise cards land face down; tap one to turn it", mat.dealFaceUp, "tarotFaceUp") { on -> vm.change { it.copy(dealFaceUp = on) } }
-    }
-    ToolPopup(Icons.Filled.Flip, "Cards", "tarotCardsTool", accent = Color(0xFF2D7C7A)) { close ->
         PopupSection("Card size") {
             SizeDots(MAT_CARD_SIZES.map { it.first to it.second / 6f }, mat.cardWidth / 6f, MaterialTheme.colorScheme.primary, "tarotSize") { w ->
                 vm.change { it.copy(cardWidth = w * 6f) }
             }
         }
+        ToggleRow("Reversals", "Shuffling turns some cards upside down", mat.reversals, "tarotReversals") { on -> vm.change { it.copy(reversals = on) } }
+        ToggleRow("Deal face up", "Otherwise cards land face down; tap one to turn it", mat.dealFaceUp, "tarotFaceUp") { on -> vm.change { it.copy(dealFaceUp = on) } }
         ToggleRow("Snap to grid", "Cards line up on a quarter-card grid when dropped", mat.snap, "tarotSnap") { on -> vm.change { it.copy(snap = on) } }
         ActionRow(Icons.Filled.Visibility, "Turn all face up", "tarotAllUp", enabled = mat.placed.isNotEmpty()) { vm.flipAll(true); close() }
         ActionRow(Icons.Filled.VisibilityOff, "Turn all face down", "tarotAllDown", enabled = mat.placed.isNotEmpty()) { vm.flipAll(false); close() }
