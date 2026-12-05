@@ -135,12 +135,14 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
     val base = Color(fabric.base)
     drawPath(path, base)
     clipPath(path) {
+        // Only over the shape itself (not the whole canvas), so many filled pieces stay quick.
+        val r = path.getBounds()
         val stripe = fabric.stripe
         if (stripe != null) {
             val pitch = 6f * unit
-            var x = 0f
-            while (x < size.width) {
-                drawRect(Color(stripe), topLeft = Offset(x, 0f), size = androidx.compose.ui.geometry.Size(2.2f * unit, size.height))
+            var x = r.left
+            while (x < r.right) {
+                drawRect(Color(stripe), topLeft = Offset(x, r.top), size = androidx.compose.ui.geometry.Size(2.2f * unit, r.height))
                 x += pitch
             }
         }
@@ -148,12 +150,18 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
         val light = Color.White.copy(alpha = if (base.luminanceApprox() < 0.4f) 0.07f else 0.16f)
         val dark = Color.Black.copy(alpha = 0.06f)
         val step = 3f * unit
-        var d = -size.height
-        while (d < size.width) {
-            drawLine(light, Offset(d, size.height), Offset(d + size.height, 0f), strokeWidth = 0.8f * unit)
-            drawLine(dark, Offset(d + step / 2, size.height), Offset(d + step / 2 + size.height, 0f), strokeWidth = 0.6f * unit)
+        val h = r.height
+        // Two paths drawn once each, rather than hundreds of separate lines.
+        val lights = Path()
+        val darks = Path()
+        var d = r.left - h
+        while (d < r.right) {
+            lights.moveTo(d, r.bottom); lights.lineTo(d + h, r.top)
+            darks.moveTo(d + step / 2, r.bottom); darks.lineTo(d + step / 2 + h, r.top)
             d += step
         }
+        drawPath(lights, light, style = androidx.compose.ui.graphics.drawscope.Stroke(0.8f * unit))
+        drawPath(darks, dark, style = androidx.compose.ui.graphics.drawscope.Stroke(0.6f * unit))
     }
 }
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -260,57 +261,82 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
 private data class WheelItem(val tag: String, val label: String, val garment: com.boro.notes.garment.Garment?, val action: () -> Unit)
 
 /**
- * The + button fans out a wheel of garments so you see them at a glance: tap one to open it on the
- * canvas, generated from your measurements. Freeform shapes and Measurements sit on the inner ring.
+ * The + button fans out a wheel of garments, big enough to tell apart at a glance. Tap one, pick
+ * its fabric (or none), and it opens on the canvas, generated from your measurements.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun NewDesignFab(vm: DesignsViewModel) {
     var fanned by remember { mutableStateOf(false) }
     var freeform by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf<Pair<com.boro.notes.garment.GarmentKind, com.boro.notes.garment.Fit>?>(null) }
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
     val garments = remember(profiles) {
         com.boro.notes.garment.GarmentKind.entries.flatMap { kind ->
             kind.fits.map { fit ->
                 WheelItem("wheel-${kind.name}-${fit.name}", com.boro.notes.garment.Garments.name(kind, fit),
-                    com.boro.notes.garment.Garments.create(kind, fit, profiles.firstOrNull())) { vm.createGarment(kind, fit) }
+                    com.boro.notes.garment.Garments.create(kind, fit, profiles.firstOrNull())) { picked = kind to fit }
             }
         }
     }
     val inner = listOf(
-        WheelItem("wheel-freeform", "Freeform", null) { freeform = true },
-        WheelItem("wheel-measurements", "Measurements", null) { vm.openMeasurements() },
+        WheelItem("wheel-freeform", "Freeform", null) { fanned = false; freeform = true },
+        WheelItem("wheel-measurements", "Measurements", null) { fanned = false; vm.openMeasurements() },
     )
     Box(Modifier.fillMaxSize()) {
         if (fanned) {
-            Box(Modifier.fillMaxSize().background(cs.scrim.copy(alpha = 0.78f)).clickable { fanned = false }.testTag("wheel-scrim"))
+            Box(Modifier.fillMaxSize().background(cs.scrim.copy(alpha = 0.82f)).clickable { fanned = false; picked = null }.testTag("wheel-scrim"))
         }
         val corner = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp)
-        run {
-            if (fanned) {
-                fun place(items: List<WheelItem>, radius: Float, from: Float, to: Float) = items.mapIndexed { i, item ->
-                    val a = if (items.size == 1) from else from + (to - from) * i / (items.size - 1)
-                    val rad = Math.toRadians(a.toDouble())
-                    Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
+        val choice = picked
+        if (fanned && choice != null) {
+            // Step two: the fabric, with a big preview of the garment in it.
+            var fabric by remember(choice) { mutableStateOf<Int?>(0) }
+            val preview = remember(choice, fabric, profiles) { com.boro.notes.garment.Garments.create(choice.first, choice.second, profiles.firstOrNull(), fabric) }
+            Column(
+                Modifier.align(Alignment.Center).padding(24.dp).clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerHigh)
+                    .clickable(enabled = false) {}.padding(20.dp).widthIn(max = 420.dp).testTag("wheel-fabric"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(com.boro.notes.garment.Garments.name(choice.first, choice.second), style = MaterialTheme.typography.titleLarge)
+                GarmentPreview(preview, Modifier.size(200.dp).padding(8.dp), ink = cs.onSurface)
+                Text("Fabric", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.Start))
+                FabricDots(fabric ?: -1) { fabric = it }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { fabric = null }, modifier = Modifier.testTag("wheel-no-fabric")) { Text("No fabric") }
+                    TextButton(onClick = { picked = null }) { Text("Back") }
+                    androidx.compose.material3.Button(
+                        onClick = { fanned = false; picked = null; vm.createGarment(choice.first, choice.second, fabric) },
+                        modifier = Modifier.testTag("wheel-open"),
+                    ) { Text("Open") }
                 }
-                (place(garments, 235f, 180f, 270f) + place(inner, 100f, 195f, 255f)).forEach { (item, dx, dy) ->
-                    // Centred on the + button's centre, then pushed out along its spoke.
-                    Column(
-                        corner.offset((dx + 20f).dp, (dy + 18f).dp).width(96.dp).height(92.dp)
-                            .clip(RoundedCornerShape(16.dp)).clickable { fanned = false; item.action() }.testTag(item.tag),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(Modifier.size(60.dp).clip(CircleShape).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                            if (item.garment != null) GarmentPreview(item.garment, Modifier.size(48.dp), ink = cs.onSurface)
-                            else Icon(if (item.tag == "wheel-freeform") Icons.Filled.Brush else Icons.Filled.Straighten, null, tint = cs.onSurface)
-                        }
-                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = Color.White, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
+            }
+        } else if (fanned) {
+            fun place(items: List<WheelItem>, radius: Float, from: Float, to: Float) = items.mapIndexed { i, item ->
+                val a = if (items.size == 1) from else from + (to - from) * i / (items.size - 1)
+                val rad = Math.toRadians(a.toDouble())
+                Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
+            }
+            (place(garments, 250f, 180f, 270f) + place(inner, 112f, 195f, 255f)).forEach { (item, dx, dy) ->
+                val big = item.garment != null
+                val disc = if (big) 92.dp else 60.dp
+                // Centred on the + button's centre, then pushed out along its spoke.
+                Column(
+                    corner.offset((dx + 28f - (if (big) 56f else 52f)).dp, (dy + 28f - (if (big) 46f else 30f)).dp).width(if (big) 112.dp else 104.dp)
+                        .clip(RoundedCornerShape(16.dp)).clickable { item.action() }.testTag(item.tag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(disc).clip(CircleShape).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                        if (item.garment != null) GarmentPreview(item.garment, Modifier.size(disc - 12.dp), ink = cs.onSurface)
+                        else Icon(if (item.tag == "wheel-freeform") Icons.Filled.Brush else Icons.Filled.Straighten, null, tint = cs.onSurface)
                     }
+                    Text(item.label, style = MaterialTheme.typography.labelLarge, color = Color.White, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
                 }
             }
-            FloatingActionButton(onClick = { fanned = !fanned }, modifier = corner.testTag(TAG_NEW_DESIGN)) {
-                Icon(if (fanned) Icons.Filled.Close else Icons.Filled.Add, contentDescription = "New design")
-            }
+        }
+        FloatingActionButton(onClick = { fanned = !fanned; picked = null }, modifier = corner.testTag(TAG_NEW_DESIGN)) {
+            Icon(if (fanned) Icons.Filled.Close else Icons.Filled.Add, contentDescription = "New design")
         }
     }
     if (freeform) {
