@@ -688,8 +688,14 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val d = density.density
         val matW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val matH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        // Cards shrink on a small mat so a few always fit across.
-        val cardW: Dp = minOf(mat.cardWidth.dp, maxWidth / 4.4f, (maxHeight - 24.dp) / CARD_RATIO)
+        // Card size follows the mat: the size setting is a share of the mat's short side, so cards
+        // look the same in both orientations and about three rows always fit; a few always fit across.
+        val share = when {
+            mat.cardWidth <= 80f -> 0.22f
+            mat.cardWidth <= 110f -> 0.28f
+            else -> 0.35f
+        }
+        val cardW: Dp = minOf(minOf(maxWidth, maxHeight) * share / CARD_RATIO, maxWidth / 4.4f, (maxHeight - 24.dp) / CARD_RATIO)
         val cardH: Dp = cardW * CARD_RATIO
         val cw = with(density) { cardW.toPx() }
         val ch = with(density) { cardH.toPx() }
@@ -734,6 +740,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 y = snapTo(y, (ch + gap) / 4f / matH)
             }
             return x.coerceIn(halfW, 1f - halfW) to y.coerceIn(halfH, 1f - halfH)
+        }
+        /** Where a saved card shows on this mat: kept whole on the cloth and off the deck, even after a
+         *  turn or a size change has moved the edges since it was put down. */
+        fun fit(fx: Float, fy: Float, turned: Boolean): Offset {
+            val hw = (if (turned) ch else cw) / 2
+            val hh = (if (turned) cw else ch) / 2
+            var x = (fx * matW).coerceIn(hw, maxOf(hw, matW - hw))
+            val y = (fy * matH).coerceIn(hh, maxOf(hh, matH - hh))
+            // Overlapping the deck's corner: slide right, beside it.
+            if (x - hw < gap + cw + gap / 2 && y - hh < gap + ch) x = maxOf(x, gap * 2 + cw + hw).coerceAtMost(maxOf(hw, matW - hw))
+            return Offset(x, y)
         }
         fun overDeck(cx: Float, cy: Float) = kotlin.math.abs(cx - deckCx) < cw * 0.6f && kotlin.math.abs(cy - deckCy) < ch * 0.6f
 
@@ -791,16 +808,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
             key(c.card) {
                 MatCardView(
                     c, back, backArt, cardW, cardH,
-                    centre = Offset(c.x * matW, c.y * matH),
+                    centre = fit(c.x, c.y, c.turned),
                     from = if (c.card == dealt) Offset(deckCx, deckCy) else null,
                     z = z,
                     onDrop = drop@{ delta ->
                         val latest = current.find(c.card) ?: return@drop false
-                        val cx = latest.x * matW + delta.x
-                        val cy = latest.y * matH + delta.y
+                        val shown = fit(latest.x, latest.y, latest.turned)
+                        val cx = shown.x + delta.x
+                        val cy = shown.y + delta.y
                         if (overDeck(cx, cy)) { vm.returnToDeck(c.card); true } else {
                             val (x, y) = place(cx, cy, latest.turned)
-                            val moved = x != latest.x || y != latest.y
+                            val moved = fit(x, y, latest.turned) != shown
                             vm.move(c.card, x, y)
                             moved
                         }
