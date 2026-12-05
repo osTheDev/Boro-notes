@@ -6,6 +6,8 @@ import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,7 +56,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -188,7 +189,7 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        TarotBar(mode, onMode = { mode = it }, mat = mat, vm = vm, onBack = if (open != null) ({ detail = null }) else null) {
+        TarotBar(mode, onMode = { mode = it }, mat = mat, vm = vm, wide = wide, onBack = if (open != null) ({ detail = null }) else null) {
             if (open != null) {
                 Text(
                     "${pager.currentPage + 1} of ${cards.size}",
@@ -216,14 +217,27 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
                         }
                     }
                 }
-                TarotMode.MAT -> Row(Modifier.fillMaxSize()) {
+                TarotMode.MAT -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     // The mat sits inset like a cloth on a table, clear of the gesture bar.
-                    CardMat(mat, vm, Modifier.weight(1f).fillMaxHeight().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+                    CardMat(mat, vm, Modifier.fillMaxSize().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
                     val shown = info
                     if (wide && shown != null) {
-                        Surface(tonalElevation = 2.dp, modifier = Modifier.width(380.dp).fillMaxHeight().testTag(TAG_TAROT_INFO)) {
+                        // The facts float over the mat as a card, so the mat (and the cards on it) never squeeze.
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            tonalElevation = 3.dp,
+                            shadowElevation = 12.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .navigationBarsPadding()
+                                .padding(top = 8.dp, end = 24.dp, bottom = 24.dp)
+                                // Wide enough to read (facts are two columns); never more than half the mat.
+                                .width(minOf(400.dp, maxOf(340.dp, maxWidth * 0.42f), maxWidth * 0.6f))
+                                .fillMaxHeight()
+                                .testTag(TAG_TAROT_INFO),
+                        ) {
                             Column {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp)) {
                                     Text("Card facts", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                                     IconButton(onClick = { vm.showInfo(null) }) { Icon(Icons.Filled.Close, "Close") }
                                 }
@@ -257,6 +271,7 @@ private fun TarotBar(
     onMode: (TarotMode) -> Unit,
     mat: TarotMat,
     vm: TarotViewModel,
+    wide: Boolean = true,
     onBack: (() -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
@@ -278,6 +293,7 @@ private fun TarotBar(
             ToolButton(Icons.Filled.GridView, "Cards", TAG_TAROT_MODE_CARDS, selected = mode == TarotMode.CARDS) { onMode(TarotMode.CARDS) }
             ToolButton(Icons.Filled.Dashboard, "Mat", TAG_TAROT_MODE_MAT, selected = mode == TarotMode.MAT) { onMode(TarotMode.MAT) }
         }
+        if (mode == TarotMode.MAT) MatQuickActions(mat, vm, labelled = wide)
         Spacer(Modifier.weight(1f))
         trailing()
         if (mode == TarotMode.MAT) MatTools(mat, vm)
@@ -286,27 +302,43 @@ private fun TarotBar(
 
 private val DYE_LONGS: List<Long> get() = PUNCH_COLORS.map { it.toArgb().toLong() and 0xFFFFFFFFL }
 
+/** The most used deck actions sit in the bar itself, one tap each (app-wide rule: no menu for everyday actions). */
+@Composable
+private fun MatQuickActions(mat: TarotMat, vm: TarotViewModel, labelled: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    @Composable
+    fun Action(icon: ImageVector, label: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
+        if (labelled) {
+            FilledTonalButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.padding(start = 8.dp).height(40.dp).testTag(tag)) {
+                Icon(icon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(label, maxLines = 1)
+            }
+        } else {
+            IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(tag)) { Icon(icon, label, tint = if (enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.38f)) }
+        }
+    }
+    Spacer(Modifier.width(4.dp))
+    Action(Icons.Filled.Shuffle, "Shuffle", "tarotShuffle", enabled = mat.deck.size > 1) { vm.shuffle() }
+    Action(Icons.Filled.Refresh, "Gather & shuffle", "tarotGather", enabled = mat.placed.isNotEmpty()) { vm.gather() }
+}
+
 @Composable
 private fun MatTools(mat: TarotMat, vm: TarotViewModel) {
-    val accent = Color(0xFF7A3E6E)
-    ToolPopup(Icons.Filled.Style, "Deck", "tarotDeckTool", accent = accent) { close ->
+    ToolPopup(Icons.Filled.Settings, "Settings", "tarotSettingsTool", accent = Color(0xFF2D7C7A)) { close ->
         Text(
             "${mat.deck.size} in the deck · ${mat.placed.size} on the mat",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
-        ActionRow(Icons.Filled.Shuffle, "Shuffle the deck", "tarotShuffle", enabled = mat.deck.size > 1) { vm.shuffle(); close() }
-        ActionRow(Icons.Filled.Refresh, "Gather every card and shuffle", "tarotGather") { vm.gather(); close() }
-        ToggleRow("Reversals", "Shuffling turns some cards upside down", mat.reversals, "tarotReversals") { on -> vm.change { it.copy(reversals = on) } }
-        ToggleRow("Deal face up", "Otherwise cards land face down; tap one to turn it", mat.dealFaceUp, "tarotFaceUp") { on -> vm.change { it.copy(dealFaceUp = on) } }
-    }
-    ToolPopup(Icons.Filled.Flip, "Cards", "tarotCardsTool", accent = Color(0xFF2D7C7A)) { close ->
         PopupSection("Card size") {
             SizeDots(MAT_CARD_SIZES.map { it.first to it.second / 6f }, mat.cardWidth / 6f, MaterialTheme.colorScheme.primary, "tarotSize") { w ->
                 vm.change { it.copy(cardWidth = w * 6f) }
             }
         }
+        ToggleRow("Reversals", "Shuffling turns some cards upside down", mat.reversals, "tarotReversals") { on -> vm.change { it.copy(reversals = on) } }
+        ToggleRow("Deal face up", "Otherwise cards land face down; tap one to turn it", mat.dealFaceUp, "tarotFaceUp") { on -> vm.change { it.copy(dealFaceUp = on) } }
         ToggleRow("Snap to grid", "Cards line up on a quarter-card grid when dropped", mat.snap, "tarotSnap") { on -> vm.change { it.copy(snap = on) } }
         ActionRow(Icons.Filled.Visibility, "Turn all face up", "tarotAllUp", enabled = mat.placed.isNotEmpty()) { vm.flipAll(true); close() }
         ActionRow(Icons.Filled.VisibilityOff, "Turn all face down", "tarotAllDown", enabled = mat.placed.isNotEmpty()) { vm.flipAll(false); close() }
@@ -688,8 +720,14 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val d = density.density
         val matW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val matH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        // Cards shrink on a small mat so a few always fit across.
-        val cardW: Dp = minOf(mat.cardWidth.dp, maxWidth / 4.4f, (maxHeight - 24.dp) / CARD_RATIO)
+        // Card size follows the mat: the size setting is a share of the mat's short side, so cards
+        // look the same in both orientations and about three rows always fit; a few always fit across.
+        val share = when {
+            mat.cardWidth <= 80f -> 0.22f
+            mat.cardWidth <= 110f -> 0.28f
+            else -> 0.35f
+        }
+        val cardW: Dp = minOf(minOf(maxWidth, maxHeight) * share / CARD_RATIO, maxWidth / 4.4f, (maxHeight - 24.dp) / CARD_RATIO)
         val cardH: Dp = cardW * CARD_RATIO
         val cw = with(density) { cardW.toPx() }
         val ch = with(density) { cardH.toPx() }
@@ -697,6 +735,8 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val deckCx = gap + cw / 2
         val deckCy = gap + ch / 2
         val startX = (cw + gap * 2) / matW
+        // Rows sit level with the deck: the top row's cards share its top edge.
+        val startY = gap / 2 / matH
         val current by rememberUpdatedState(mat)
 
         Canvas(Modifier.fillMaxSize().shadow(6.dp, MAT_SHAPE).clip(MAT_SHAPE)) {
@@ -731,9 +771,20 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 // (the left edge too, beside the deck), it just doesn't let a card hang off.
                 val step = (cw + gap) / 4f / matW
                 x = snapTo(x - startX, step, lo = -startX, hi = 1f - startX) + startX
-                y = snapTo(y, (ch + gap) / 4f / matH)
+                y = snapTo(y - startY, (ch + gap) / 4f / matH, lo = -startY, hi = 1f - startY) + startY
             }
             return x.coerceIn(halfW, 1f - halfW) to y.coerceIn(halfH, 1f - halfH)
+        }
+        /** Where a saved card shows on this mat: kept whole on the cloth and off the deck, even after a
+         *  turn or a size change has moved the edges since it was put down. */
+        fun fit(fx: Float, fy: Float, turned: Boolean): Offset {
+            val hw = (if (turned) ch else cw) / 2
+            val hh = (if (turned) cw else ch) / 2
+            var x = (fx * matW).coerceIn(hw, maxOf(hw, matW - hw))
+            val y = (fy * matH).coerceIn(hh, maxOf(hh, matH - hh))
+            // Overlapping the deck's corner: slide right, beside it.
+            if (x - hw < gap + cw + gap / 2 && y - hh < gap + ch) x = maxOf(x, gap * 2 + cw + hw).coerceAtMost(maxOf(hw, matW - hw))
+            return Offset(x, y)
         }
         fun overDeck(cx: Float, cy: Float) = kotlin.math.abs(cx - deckCx) < cw * 0.6f && kotlin.math.abs(cy - deckCy) < ch * 0.6f
 
@@ -765,7 +816,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
                 }
                 .clickable(enabled = mat.deck.isNotEmpty(), onClickLabel = "Deal a card") {
                     val m = current
-                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX)
+                    val slot = nextSlot(m.placed, (cw + gap) / matW, (ch + gap) / matH, startX, startY)
                     dealt = m.deck.lastOrNull()
                     vm.draw(slot.first, slot.second)
                 },
@@ -791,16 +842,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
             key(c.card) {
                 MatCardView(
                     c, back, backArt, cardW, cardH,
-                    centre = Offset(c.x * matW, c.y * matH),
+                    centre = fit(c.x, c.y, c.turned),
                     from = if (c.card == dealt) Offset(deckCx, deckCy) else null,
                     z = z,
                     onDrop = drop@{ delta ->
                         val latest = current.find(c.card) ?: return@drop false
-                        val cx = latest.x * matW + delta.x
-                        val cy = latest.y * matH + delta.y
+                        val shown = fit(latest.x, latest.y, latest.turned)
+                        val cx = shown.x + delta.x
+                        val cy = shown.y + delta.y
                         if (overDeck(cx, cy)) { vm.returnToDeck(c.card); true } else {
                             val (x, y) = place(cx, cy, latest.turned)
-                            val moved = x != latest.x || y != latest.y
+                            val moved = fit(x, y, latest.turned) != shown
                             vm.move(c.card, x, y)
                             moved
                         }
