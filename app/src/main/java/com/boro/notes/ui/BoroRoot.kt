@@ -1,7 +1,19 @@
 package com.boro.notes.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -209,9 +221,7 @@ fun BoroRoot(
         }
 
         if (wide) {
-            Row(Modifier.fillMaxSize()) {
-              // The journal's book view takes the whole screen, side menu included.
-              if (!(section == Section.JOURNAL && bookOpen && bookView)) {
+            val rail = @Composable { onPick: () -> Unit ->
                 // A solid panel casting a shadow, so the side menu reads as its own surface
                 // and the textured screens sit beside it instead of just stopping.
                 NavigationRail(
@@ -223,15 +233,36 @@ fun BoroRoot(
                     Hub.entries.forEach { s ->
                         NavigationRailItem(
                             selected = section.hub == s,
-                            onClick = { goHub(s) },
+                            onClick = { onPick(); goHub(s) },
                             icon = { Icon(s.icon, contentDescription = null) },
                             label = { Text(s.label) },
                             modifier = Modifier.testTag(s.tag),
                         )
                     }
                 }
-              }
-                content(Modifier.weight(1f).fillMaxSize())
+            }
+            // An open design, sketch or project gets the whole width: the side menu tucks away
+            // behind a pull-out handle on the left edge.
+            val tucked = section == Section.DESIGNS && sketchOpen
+            var railOut by remember(tucked) { mutableStateOf(false) }
+            Box(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxSize()) {
+                    // The journal's book view takes the whole screen, side menu included.
+                    if (!(section == Section.JOURNAL && bookOpen && bookView) && !tucked) rail {}
+                    content(Modifier.weight(1f).fillMaxSize())
+                }
+                if (tucked) {
+                    if (railOut) {
+                        Box(
+                            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))
+                                .pointerInput(Unit) { detectTapGestures { railOut = false } }
+                                .testTag("rail-scrim"),
+                        )
+                        Box(Modifier.fillMaxHeight()) { rail { railOut = false } }
+                    } else {
+                        RailHandle(Modifier.align(Alignment.CenterStart)) { railOut = true }
+                    }
+                }
             }
         } else {
             // The bottom bar steps aside while typing, so the field gets the space right above the keys.
@@ -265,5 +296,31 @@ fun BoroRoot(
                 }
             }
         }
+    }
+}
+
+/** The pull-out tab for the tucked side menu: tap it or pull it to the right. */
+@Composable
+private fun RailHandle(modifier: Modifier, onOpen: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .width(20.dp)
+            .height(76.dp)
+            .shadow(4.dp, RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+            .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+            .background(cs.surfaceContainerHigh)
+            .clickable(onClick = onOpen)
+            .pointerInput(Unit) {
+                var pulled = 0f
+                detectHorizontalDragGestures(onDragStart = { pulled = 0f }) { _, dx ->
+                    pulled += dx
+                    if (pulled > 24f) { pulled = -1e6f; onOpen() }
+                }
+            }
+            .testTag("rail-handle"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Show menu", tint = cs.onSurfaceVariant)
     }
 }

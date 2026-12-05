@@ -89,6 +89,26 @@ object Pieces {
     /** The biggest a typed size can be, inches. */
     const val MAX_SIZE = 60f
 
+    // ---- What each piece is for ----
+    // Double knee: a reinforcing layer seam to seam; its top or bottom can be left open (a knee-pad slot).
+    // Patch pocket: a pocket, so it has an opening on any side.
+    // Panel (rectangle or round): a patch or decorative panel, sewn down all round: no opening;
+    // it's the one that takes a blanket-stitch edge. Round panels take no hardware.
+
+    /** Edges this piece can leave open. */
+    fun openings(p: Piece): List<Side4> = when (p.kind) {
+        PieceKind.PATCH -> Side4.entries.toList()
+        PieceKind.KNEE -> listOf(Side4.NONE, Side4.TOP, Side4.BOTTOM)
+        else -> listOf(Side4.NONE)
+    }
+
+    /** The opening actually drawn (an older piece may carry one it no longer allows). */
+    fun opening(p: Piece): Side4 = if (p.opening in openings(p)) p.opening else Side4.NONE
+
+    fun takesBlanket(p: Piece): Boolean = p.kind != PieceKind.PATCH && p.kind != PieceKind.KNEE
+
+    fun takesHardware(p: Piece): Boolean = !p.round
+
     fun flat(pts: List<Pt>) = pts.flatMap { listOf(it.x, it.y) }
 
     fun bounds(pts: List<Pt>) = PieceBounds(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
@@ -202,7 +222,7 @@ object Pieces {
         return if (round) {
             val r = minOf(b.width, b.height) / 2
             val c = b.centre
-            p.copy(kind = kind, round = true, keepRatio = true, points = flat(oval(c.x - r, c.y - r, c.x + r, c.y + r)))
+            p.copy(kind = kind, round = true, keepRatio = true, points = flat(oval(c.x - r, c.y - r, c.x + r, c.y + r)), opening = Side4.NONE, hardware = emptyList())
         } else {
             p.copy(kind = kind, round = false, points = flat(rect(b.minX, b.minY, b.maxX, b.maxY)))
         }
@@ -566,6 +586,7 @@ object Pieces {
 
     /** Adds (or, tapped again, removes) hardware on the piece. */
     fun toggleHardware(p: Piece, at: Pt, kind: DotKind, tol: Float): Piece {
+        if (!takesHardware(p)) return p
         val near = p.hardware.indexOfFirst { hypot(it.x - at.x, it.y - at.y) < 0.4f }
         if (near >= 0) return p.copy(hardware = p.hardware.filterIndexed { i, _ -> i != near })
         val spot = hardwareSpot(p, at, tol) ?: return p

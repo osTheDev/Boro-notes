@@ -295,6 +295,10 @@ class CoverDesignsLayoutTest {
         val taller = designsVm.garment.value!!.garment.front.pieces.single()
         assertEquals(com.boro.notes.garment.Pieces.bounds(knee).height + 0.25f, com.boro.notes.garment.Pieces.bounds(taller).height, 0.01f)
         assertTrue(designsVm.garment.value!!.canUndo)
+        // One button turns the garment over.
+        rule.onNodeWithTag("garment-side-swap").performClick()
+        rule.waitForIdle()
+        assertEquals(com.boro.notes.garment.GarmentSide.BACK, designsVm.garment.value!!.side)
     }
 
     @Test

@@ -171,6 +171,15 @@ class GarmentTest {
         assertTrue(round.round)
         assertEquals(Pieces.bounds(round).width, Pieces.bounds(round).height, 0.01f)
         assertEquals(4, Pieces.setShape(round, false).pts().size)
+        // Each piece only takes what suits it: round panels have no opening or hardware, pockets no blanket edge.
+        assertEquals(listOf(Side4.NONE), Pieces.openings(c))
+        assertEquals(Side4.NONE, Pieces.opening(c.copy(opening = Side4.TOP)))
+        assertTrue(Pieces.toggleHardware(c, Pt(b.maxX, b.centre.y), DotKind.RIVET, 0.6f).hardware.isEmpty())
+        assertTrue(Pieces.takesBlanket(c))
+        val (g3, pid) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PATCH)
+        val pocket = g3.front.pieces.single { it.id == pid }
+        assertEquals(Side4.TOP, Pieces.opening(pocket))
+        assertFalse(Pieces.takesBlanket(pocket))
         // Old sashiko patches and knee patches aren't offered any more.
         assertTrue(PieceKind.entries.filter { it.inMenu }.none { it == PieceKind.SASHIKO || it == PieceKind.KNEE_PATCH })
     }

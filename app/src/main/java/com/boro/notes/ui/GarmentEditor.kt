@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Texture
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatColorFill
@@ -257,14 +259,14 @@ private class PieceGeo(p: Piece) {
 
     init {
         outlines.forEach { pts ->
-            val edge = Pieces.edgeFacing(pts, p.opening)
+            val edge = Pieces.edgeFacing(pts, Pieces.opening(p))
             if (edge >= 0) {
                 addLines(bands, Pieces.openingBand(pts, edge), true)
                 val inner = Pieces.inset(pts, 0.6f)
                 addLines(stitches, listOf(inner[edge], inner[(edge + 1) % pts.size]), false)
             }
             for (k in 1..p.topstitch) addLines(if (k == 1) stitches else moreRows, Pieces.inset(pts, ROW_FIRST + ROW_GAP * (k - 1)), true)
-            if (p.blanket) Pieces.blanketTicks(pts).forEach { (a, b) -> ticks.moveTo(a.x, a.y); ticks.lineTo(b.x, b.y) }
+            if (p.blanket && Pieces.takesBlanket(p)) Pieces.blanketTicks(pts).forEach { (a, b) -> ticks.moveTo(a.x, a.y); ticks.lineTo(b.x, b.y) }
         }
     }
 
@@ -413,15 +415,101 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     }
                 }
             }
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GarmentSide.entries.forEach { s ->
-                    FilterChip(selected = side == s, onClick = { vm.setGarmentSide(s) }, label = { Text(s.label) }, modifier = Modifier.testTag("garment-side-${s.name}"))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                // One button for the side: it shows the side you're on and turns the garment over.
+                val other = if (side == GarmentSide.FRONT) GarmentSide.BACK else GarmentSide.FRONT
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(cs.secondaryContainer).clickable { vm.setGarmentSide(other) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp).testTag("garment-side-swap"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.SwapHoriz, "Turn to the ${other.label.lowercase()}", tint = cs.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                    Text(" " + side.label, style = MaterialTheme.typography.labelLarge, color = cs.onSecondaryContainer)
+                }
+                // Used less often, so they live up here: add a piece, the base garment, its features.
+                ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
+                    ToolPopup(Icons.Filled.AddBox, "Add piece", "garment-add") { close ->
+                        fun added(make: (com.boro.notes.garment.Garment) -> Pair<com.boro.notes.garment.Garment, String>) {
+                            close()
+                            var newId: String? = null
+                            vm.changeGarment { gg -> make(gg).also { newId = it.second }.first }
+                            selectedId = newId
+                            tool = GTool.MOVE
+                        }
+                        ActionRow(Icons.Filled.Add, "Double knee", "add-KNEE") { added { Pieces.add(it, side, PieceKind.KNEE) } }
+                        ActionRow(Icons.Filled.Add, "Patch pocket", "add-PATCH") { added { Pieces.add(it, side, PieceKind.PATCH) } }
+                        ActionRow(Icons.Filled.Add, "Rectangle panel", "add-PANEL") { added { Pieces.add(it, side, PieceKind.PANEL) } }
+                        ActionRow(Icons.Filled.Add, "Round panel", "add-ROUND") { added { Pieces.addRound(it, side) } }
+                    }
+
+                    ToolPopup(Icons.Filled.Checkroom, "Garment", "garment-sizes") { _ ->
+                        if (profiles.isNotEmpty()) {
+                            PopupSection("Measurements") {
+                                ChoiceChips(profiles.map { it.name.ifBlank { "Untitled" } }, profiles.indexOfFirst { it.id == g.profileId }, "garment-profile") { i ->
+                                    vm.changeGarment { Garments.applyProfile(it, profiles[i]) }
+                                }
+                            }
+                        }
+                        ActionRow(Icons.Filled.Straighten, if (profiles.isEmpty()) "Add your measurements" else "Edit measurements", "garment-edit-measurements") { vm.openMeasurements(g.profileId) }
+                        if (g.kind.fits.size > 1) {
+                            PopupSection("Fit") {
+                                ChoiceChips(g.kind.fits.map { it.label }, g.kind.fits.indexOf(g.fit), "garment-fit") { i -> vm.changeGarment { it.copy(fit = g.kind.fits[i]) } }
+                            }
+                        }
+                        PopupSection("Garment fabric") {
+                            Column {
+                                FabricDots(g.fabric ?: -1) { f -> vm.changeGarment { it.copy(fabric = f) } }
+                                if (g.fabric != null) TextButton(onClick = { vm.changeGarment { it.copy(fabric = null) } }) { Text("No fabric (line drawing)") }
+                            }
+                        }
+                        PopupSection("Units") {
+                            ChoiceChips(Units.entries.map { it.label }, units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
+                        }
+                    }
+                    ToolPopup(Icons.Filled.Straighten, "Sizes", "garment-measure-sizes") { _ ->
+                        PopupSection("Sizes, laid flat · tap a number to type it") {}
+                        Garments.SIZES.forEach { s ->
+                            NumberStepper(s.label, drawing.dims.get(s.key), units, "size-${s.key}", tweaked = g.tweaks.containsKey(s.key)) { v ->
+                                vm.changeGarment { Garments.setSize(it, s.key, v) }
+                            }
+                        }
+                        PopupSection("Landmarks, down from the waist") {
+                            Column {
+                                listOf("Hip line" to drawing.dims.hipLine, "Seat line" to drawing.dims.seatLine, "Knee line" to drawing.dims.kneeLine).forEach { (label, v) ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        Text(Garments.format(v, units), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
+                        ActionRow(Icons.Filled.RestartAlt, "Back to my measurements", "garment-reset", enabled = g.tweaks.isNotEmpty()) { vm.changeGarment { Garments.resetSizes(it) } }
+                    }
+                    ToolPopup(Icons.Filled.Tune, "Features", "garment-features") { _ ->
+                        val ft = g.features
+                        fun set(change: (Features) -> Features) = vm.changeGarment { it.copy(features = change(it.features)) }
+                        PopupSection("Front") {}
+                        ToggleRow("Coin pocket", null, ft.coinPocket, "feature-coin") { v -> set { it.copy(coinPocket = v) } }
+                        ToggleRow("Rivets", null, ft.rivets, "feature-rivets") { v -> set { it.copy(rivets = v) } }
+                        ToggleRow("Belt loops", null, ft.beltLoops, "feature-loops") { v -> set { it.copy(beltLoops = v) } }
+                        PopupSection("Back") {}
+                        ToggleRow("Yoke", null, ft.yoke, "feature-yoke") { v -> set { it.copy(yoke = v) } }
+                        ToggleRow("Back pockets", null, ft.backPockets, "feature-back-pockets") { v -> set { it.copy(backPockets = v) } }
+                        PopupSection("Workwear") {}
+                        ToggleRow("Hammer loop", null, ft.hammerLoop, "feature-hammer") { v -> set { it.copy(hammerLoop = v) } }
+                        ToggleRow("Rule pocket", null, ft.rulePocket, "feature-rule") { v -> set { it.copy(rulePocket = v) } }
+                        Text(
+                            "Double knees are a piece now: Add piece › Double knee, then shape it.",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 Text(
                     selected?.name ?: "Base (locked)",
                     style = MaterialTheme.typography.labelLarge, color = if (selected != null) cs.primary else cs.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 4.dp).clickable { selectedId = null }.testTag("garment-selected"),
+                    modifier = Modifier.weight(1f).padding(start = 4.dp).clickable { selectedId = null }.testTag("garment-selected"),
                 )
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(cs.surfaceContainerLowest)) {
@@ -563,6 +651,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     tool == GTool.POINTS && removePoints -> "Tap a point to take it away"
                     tool == GTool.POINTS -> "Drag a point (it squares up and snaps to seams) · tap an edge to add one"
                     tool == GTool.HARDWARE && selected == null -> "Pick a piece, then tap its corners or edges"
+                    tool == GTool.HARDWARE && !Pieces.takesHardware(selected!!) -> "Round panels don't take hardware"
                     tool == GTool.HARDWARE -> "Tap a corner or edge to add ${hardwareKind.label.lowercase()} · tap it again to remove"
                     tool == GTool.FILL && clearFill -> "Tap a piece to give it the garment's fabric again, or a panel to clear it"
                     tool == GTool.FILL -> "Tap any piece or panel to fill it"
@@ -589,21 +678,8 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Layers: add, list, the picked piece's settings.
+                // Layers: list, the picked piece's size and place, its stitching.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
-                    ToolPopup(Icons.Filled.AddBox, "Add piece", "garment-add") { close ->
-                        fun added(make: (com.boro.notes.garment.Garment) -> Pair<com.boro.notes.garment.Garment, String>) {
-                            close()
-                            var newId: String? = null
-                            vm.changeGarment { gg -> make(gg).also { newId = it.second }.first }
-                            selectedId = newId
-                            tool = GTool.MOVE
-                        }
-                        ActionRow(Icons.Filled.Add, "Double knee", "add-KNEE") { added { Pieces.add(it, side, PieceKind.KNEE) } }
-                        ActionRow(Icons.Filled.Add, "Patch pocket", "add-PATCH") { added { Pieces.add(it, side, PieceKind.PATCH) } }
-                        ActionRow(Icons.Filled.Add, "Rectangle panel", "add-PANEL") { added { Pieces.add(it, side, PieceKind.PANEL) } }
-                        ActionRow(Icons.Filled.Add, "Round panel", "add-ROUND") { added { Pieces.addRound(it, side) } }
-                    }
                     ToolPopup(Icons.Filled.Layers, "Layers", "garment-layers") { _ ->
                         art.pieces.asReversed().forEach { p ->
                             LayerRow(
@@ -663,6 +739,15 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                             )
                         }
                     }
+                    ToolPopup(Icons.Filled.Texture, "Stitching", "garment-stitch") { _ ->
+                        if (selected == null) {
+                            Text(
+                                "Pick a piece first: tap it, or choose it in Layers.",
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        } else StitchSettings(selected) { change -> updatePiece(change = change) }
+                    }
                 }
                 // What a touch on the canvas does.
                 ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
@@ -692,69 +777,6 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     ) { close ->
                         PopupSection("Fabric · then tap a piece or panel") { FabricDots(fabric) { fabric = it; clearFill = false; close() } }
                         ToggleRow("Remove fill", "Pieces go back to the garment's fabric", clearFill, "garment-clear-fill") { clearFill = it }
-                    }
-                }
-                // The base garment.
-                ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
-                    ToolPopup(Icons.Filled.Checkroom, "Garment", "garment-sizes") { _ ->
-                        if (profiles.isNotEmpty()) {
-                            PopupSection("Measurements") {
-                                ChoiceChips(profiles.map { it.name.ifBlank { "Untitled" } }, profiles.indexOfFirst { it.id == g.profileId }, "garment-profile") { i ->
-                                    vm.changeGarment { Garments.applyProfile(it, profiles[i]) }
-                                }
-                            }
-                        }
-                        ActionRow(Icons.Filled.Straighten, if (profiles.isEmpty()) "Add your measurements" else "Edit measurements", "garment-edit-measurements") { vm.openMeasurements(g.profileId) }
-                        if (g.kind.fits.size > 1) {
-                            PopupSection("Fit") {
-                                ChoiceChips(g.kind.fits.map { it.label }, g.kind.fits.indexOf(g.fit), "garment-fit") { i -> vm.changeGarment { it.copy(fit = g.kind.fits[i]) } }
-                            }
-                        }
-                        PopupSection("Garment fabric") {
-                            Column {
-                                FabricDots(g.fabric ?: -1) { f -> vm.changeGarment { it.copy(fabric = f) } }
-                                if (g.fabric != null) TextButton(onClick = { vm.changeGarment { it.copy(fabric = null) } }) { Text("No fabric (line drawing)") }
-                            }
-                        }
-                        PopupSection("Units") {
-                            ChoiceChips(Units.entries.map { it.label }, units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
-                        }
-                        PopupSection("Sizes, laid flat · tap a number to type it") {}
-                        Garments.SIZES.forEach { s ->
-                            NumberStepper(s.label, drawing.dims.get(s.key), units, "size-${s.key}", tweaked = g.tweaks.containsKey(s.key)) { v ->
-                                vm.changeGarment { Garments.setSize(it, s.key, v) }
-                            }
-                        }
-                        PopupSection("Landmarks, down from the waist") {
-                            Column {
-                                listOf("Hip line" to drawing.dims.hipLine, "Seat line" to drawing.dims.seatLine, "Knee line" to drawing.dims.kneeLine).forEach { (label, v) ->
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                                        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                        Text(Garments.format(v, units), style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                }
-                            }
-                        }
-                        ActionRow(Icons.Filled.RestartAlt, "Back to my measurements", "garment-reset", enabled = g.tweaks.isNotEmpty()) { vm.changeGarment { Garments.resetSizes(it) } }
-                    }
-                    ToolPopup(Icons.Filled.Tune, "Features", "garment-features") { _ ->
-                        val ft = g.features
-                        fun set(change: (Features) -> Features) = vm.changeGarment { it.copy(features = change(it.features)) }
-                        PopupSection("Front") {}
-                        ToggleRow("Coin pocket", null, ft.coinPocket, "feature-coin") { v -> set { it.copy(coinPocket = v) } }
-                        ToggleRow("Rivets", null, ft.rivets, "feature-rivets") { v -> set { it.copy(rivets = v) } }
-                        ToggleRow("Belt loops", null, ft.beltLoops, "feature-loops") { v -> set { it.copy(beltLoops = v) } }
-                        PopupSection("Back") {}
-                        ToggleRow("Yoke", null, ft.yoke, "feature-yoke") { v -> set { it.copy(yoke = v) } }
-                        ToggleRow("Back pockets", null, ft.backPockets, "feature-back-pockets") { v -> set { it.copy(backPockets = v) } }
-                        PopupSection("Workwear") {}
-                        ToggleRow("Hammer loop", null, ft.hammerLoop, "feature-hammer") { v -> set { it.copy(hammerLoop = v) } }
-                        ToggleRow("Rule pocket", null, ft.rulePocket, "feature-rule") { v -> set { it.copy(rulePocket = v) } }
-                        Text(
-                            "Double knees are a piece now: Add piece › Double knee, then shape it.",
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
                     }
                 }
                 ToolGroup(cs.surfaceContainerHighest, cs.onSurface) {
@@ -823,12 +845,23 @@ private fun PieceSettings(
     NumberStepper(if (p.round) "Height (across)" else "Height", b.height, units, "piece-height") { v -> onChange { Pieces.setHeight(it, v, d) } }
     if (p.kind != PieceKind.KNEE && !(p.round && p.keepRatio)) NumberStepper("Width", b.width, units, "piece-width") { v -> onChange { Pieces.setWidth(it, v) } }
     ToggleRow("Both legs", "Mirror it onto the other leg", p.mirror, "piece-mirror") { v -> onChange { it.copy(mirror = v) } }
-    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+    if (!p.round) ActionRow(Icons.Filled.ContentCut, "Split in two", "piece-split", onClick = onSplit)
+    ActionRow(Icons.Filled.ContentCopy, "Duplicate", "piece-duplicate", onClick = onDuplicate)
+    ActionRow(Icons.Filled.Delete, "Delete piece", "piece-delete", onClick = onDelete)
+}
+
+/** The picked piece's stitching: topstitch rows, opening, quilting or sashiko, edge, hardware. Only what suits the piece shows. */
+@Composable
+private fun StitchSettings(p: Piece, onChange: ((Piece) -> Piece) -> Unit) {
+    Text(p.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp))
     PopupSection("Topstitch rows") {
         ChoiceChips(listOf("0", "1", "2", "3"), p.topstitch, "piece-topstitch") { i -> onChange { it.copy(topstitch = i) } }
     }
-    PopupSection("Opening (hemmed edge)") {
-        ChoiceChips(Side4.entries.map { it.label }, p.opening.ordinal, "piece-opening") { i -> onChange { it.copy(opening = Side4.entries[i]) } }
+    val openings = Pieces.openings(p)
+    if (openings.size > 1) {
+        PopupSection(if (p.kind == PieceKind.KNEE) "Left open (knee-pad slot)" else "Opening (hemmed edge)") {
+            ChoiceChips(openings.map { it.label }, openings.indexOf(Pieces.opening(p)), "piece-opening") { i -> onChange { it.copy(opening = openings[i]) } }
+        }
     }
     PopupSection("Quilting") {
         val quilts = Pattern.entries.filter { !it.sashiko && it != Pattern.NONE }
@@ -846,13 +879,10 @@ private fun PieceSettings(
             }
         }
     }
-    ToggleRow("Blanket stitch edge", "Like a sashiko patch", p.blanket, "piece-blanket") { v -> onChange { it.copy(blanket = v) } }
+    if (Pieces.takesBlanket(p)) ToggleRow("Blanket stitch edge", "Like a sashiko patch", p.blanket, "piece-blanket") { v -> onChange { it.copy(blanket = v) } }
     if (p.hardware.isNotEmpty()) {
         ActionRow(Icons.Filled.Delete, "Remove its hardware", "piece-clear-hardware") { onChange { it.copy(hardware = emptyList()) } }
     }
-    if (!p.round) ActionRow(Icons.Filled.ContentCut, "Split in two", "piece-split", onClick = onSplit)
-    ActionRow(Icons.Filled.ContentCopy, "Duplicate", "piece-duplicate", onClick = onDuplicate)
-    ActionRow(Icons.Filled.Delete, "Delete piece", "piece-delete", onClick = onDelete)
 }
 
 /** A size you set exactly: − and + by ¼ in (½ cm), or tap the number to type it. */
