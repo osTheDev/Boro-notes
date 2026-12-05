@@ -1,0 +1,191 @@
+package com.boro.notes
+
+import com.boro.notes.garment.DotKind
+import com.boro.notes.garment.Fit
+import com.boro.notes.garment.GarmentKind
+import com.boro.notes.garment.GarmentSide
+import com.boro.notes.garment.Garments
+import com.boro.notes.garment.Landmark
+import com.boro.notes.garment.LineKind
+import com.boro.notes.garment.Pattern
+import com.boro.notes.garment.PieceKind
+import com.boro.notes.garment.Pieces
+import com.boro.notes.garment.Profile
+import com.boro.notes.garment.Profiles
+import com.boro.notes.garment.Side4
+import com.boro.notes.garment.Units
+import com.boro.notes.sketch.Pt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class GarmentTest {
+    private val me = Profile("a", "Me", mapOf("waist" to 30f, "seat" to 38f, "inseam" to 30f, "toKnee" to 21f))
+    private val jean = Garments.create(GarmentKind.JEAN, Fit.STRAIGHT, me)
+
+    private fun outlineOf(g: com.boro.notes.garment.Garment, side: GarmentSide = GarmentSide.FRONT) =
+        Garments.draw(g, side).lines.first { it.kind == LineKind.OUTLINE }
+
+    @Test
+    fun baseIsGeneratedFromTheProfileAndFit() {
+        val d = Garments.dims(jean)
+        assertEquals((30f + 0.5f) / 2, d.waist, 0.01f)
+        assertEquals(30f, d.inseam, 0.01f)
+        assertEquals(21f, d.kneeLine, 0.01f)
+        val outline = outlineOf(jean)
+        assertTrue(outline.closed)
+        val xs = outline.pts.map { it.x }
+        assertEquals(xs.max(), -xs.min(), 0.01f)
+        assertEquals(outline.pts, outlineOf(jean, GarmentSide.BACK).pts)
+        // Fits change the leg, not the waist.
+        val slim = Garments.dims(Garments.create(GarmentKind.JEAN, Fit.SLIM, me))
+        val wide = Garments.dims(Garments.create(GarmentKind.JEAN, Fit.WIDE, me))
+        assertTrue(slim.hem < d.hem && d.hem < wide.hem)
+        assertTrue(slim.knee <= slim.thigh)
+        // Carpenter has its one fit and its own features.
+        val carp = Garments.create(GarmentKind.CARPENTER, Fit.SLIM, null)
+        assertEquals(Fit.BASIC, carp.fit)
+        assertTrue(carp.features.hammerLoop)
+        // Body landmarks are drawn as guides.
+        assertEquals(3, Garments.draw(jean, GarmentSide.FRONT).lines.count { it.kind == LineKind.GUIDE })
+        // JSON round trip; old shape lists aren't garments.
+        assertEquals(jean, Garments.decode(Garments.encode(jean)))
+        assertTrue(Garments.isGarment(Garments.encode(jean)))
+        assertFalse(Garments.isGarment("[]"))
+        assertNull(Garments.decode("[]"))
+        assertEquals(listOf(me), Profiles.decode(Profiles.encode(listOf(me))))
+    }
+
+    @Test
+    fun typedSizesAreTweaksThatSurviveANewProfile() {
+        val wider = Garments.setSize(jean, "hem", 9f)
+        assertEquals(9f, Garments.dims(wider).hem, 0.01f)
+        val remeasured = Garments.applyProfile(wider, me.copy(body = me.body + ("ankle" to 10.5f)))
+        // The tweak rides on top of the new measurements.
+        assertEquals(9.5f, Garments.dims(remeasured).hem, 0.01f)
+        assertEquals(Garments.generated(jean).hem, Garments.dims(Garments.resetSizes(wider)).hem, 0.01f)
+        assertEquals(0.25f, Garments.snapToStep(0.3f, Units.IN), 0.001f)
+        assertEquals("16¼", Garments.number(16.25f, Units.IN))
+        assertEquals("40.6 cm", Garments.format(16f, Units.CM))
+    }
+
+    @Test
+    fun piecesAreLayersYouPlaceByNumber() {
+        val (g1, patch) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PATCH)
+        val (g2, knee) = Pieces.add(g1, GarmentSide.FRONT, PieceKind.KNEE)
+        assertEquals(listOf(patch, knee), g2.front.pieces.map { it.id })
+        assertTrue(g2.back.pieces.isEmpty())
+        // The patch is a whole rectangle with an opening at the top.
+        val p = g2.front.pieces.first()
+        assertEquals(4, p.pts().size)
+        assertEquals(Side4.TOP, p.opening)
+        assertEquals(0, Pieces.edgeFacing(p.pts(), Side4.TOP))
+        // "Top 2 in above the knee".
+        val d = Garments.dims(g2)
+        val placed = Pieces.setTopFrom(p, d, Landmark.KNEE, 2f)
+        assertEquals(2f, Pieces.topFrom(placed, d, Landmark.KNEE), 0.01f)
+        assertEquals(d.kneeLine - 2f, Pieces.bounds(placed).minY, 0.01f)
+        // Hardware moves with it.
+        assertEquals(p.hardware.first().y + (Pieces.bounds(placed).minY - Pieces.bounds(p).minY), placed.hardware.first().y, 0.01f)
+        // Shorter, keeping the top.
+        val short = Pieces.setHeight(placed, 5f)
+        assertEquals(5f, Pieces.bounds(short).height, 0.01f)
+        assertEquals(Pieces.bounds(placed).minY, Pieces.bounds(short).minY, 0.01f)
+        // Reorder and hit-testing respect hidden and locked layers.
+        val up = Pieces.reorder(g2, GarmentSide.FRONT, patch, 1)
+        assertEquals(listOf(knee, patch), up.front.pieces.map { it.id })
+        val at = Pieces.bounds(p).centre
+        assertEquals(patch, Pieces.pieceAt(g2.front, at)?.id)
+        val hidden = Pieces.update(g2, GarmentSide.FRONT, patch) { it.copy(hidden = true) }
+        assertNull(Pieces.pieceAt(hidden.front, at))
+        assertTrue(Pieces.remove(g2, GarmentSide.FRONT, patch).front.pieces.none { it.id == patch })
+    }
+
+    @Test
+    fun doubleKneeSitsOnTheSeamsAndTakesAnAngledBottom() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
+        val k = g.front.pieces.single { it.id == id }
+        assertTrue(k.mirror)
+        assertEquals(2, Pieces.outlines(k).size)
+        val d = Garments.dims(g)
+        val seams = Garments.legSeams(d)
+        k.pts().forEach { pt -> assertTrue(seams.take(2).any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.01f }) }
+        // Add a point in the middle of the bottom edge and drop it: an angled bottom.
+        val b = Pieces.bounds(k)
+        val withPoint = Pieces.insertPoint(k, Pt(b.centre.x, b.maxY + 0.1f), 0.5f)
+        assertNotNull(withPoint)
+        assertEquals(5, withPoint!!.pts().size)
+        val i = Pieces.nearestVertex(withPoint, Pt(b.centre.x, b.maxY), 0.3f)!!
+        val angled = Pieces.movePoint(withPoint, i, Pt(b.centre.x, b.maxY + 2f))
+        assertEquals(b.maxY + 2f, Pieces.bounds(angled).maxY, 0.01f)
+        assertEquals(4, Pieces.removePoint(angled, i).pts().size)
+        // Taller keeps the sides on the seams.
+        val taller = Pieces.setHeight(k, 12f, d)
+        taller.pts().forEach { pt -> assertTrue(seams.take(2).any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.01f }) }
+    }
+
+    @Test
+    fun draggedPointsSquareUpAndSnapToSeams() {
+        val d = Garments.dims(jean)
+        val y = d.kneeLine - 4f
+        // Nearly level with its neighbour: made level.
+        val n = Pt(5f, y)
+        val p = Pieces.snapPoint(Pt(8f, y + 0.2f), listOf(n), jean, 0.3f)
+        assertEquals(y, p.y, 0.01f)
+        // Near the outseam: put on it.
+        val out = Garments.legSeams(d)[0]
+        val onSeam = Pieces.snapPoint(Pt(Garments.xAt(out, y) + 0.2f, y), emptyList(), jean, 0.4f)
+        assertEquals(Garments.xAt(out, onSeam.y), onSeam.x, 0.02f)
+    }
+
+    @Test
+    fun hardwareSnapsToCornersAndEdges() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PANEL)
+        val p = g.front.pieces.single { it.id == id }.copy(hardware = emptyList())
+        val b = Pieces.bounds(p)
+        val corner = Pieces.toggleHardware(p, Pt(b.maxX + 0.1f, b.maxY + 0.1f), DotKind.RIVET, 0.6f)
+        val r = corner.hardware.single()
+        assertTrue(r.x < b.maxX && r.x > b.maxX - 0.6f && r.y < b.maxY && r.y > b.maxY - 0.6f)
+        val edge = Pieces.toggleHardware(p, Pt(b.centre.x, b.minY - 0.2f), DotKind.SNAP, 0.6f)
+        assertEquals(b.minY + 0.3f, edge.hardware.single().y, 0.01f)
+        assertEquals(b.centre.x, edge.hardware.single().x, 0.01f)
+        // Tapping it again takes it off.
+        assertTrue(Pieces.toggleHardware(edge, Pt(edge.hardware.single().x, edge.hardware.single().y), DotKind.SNAP, 0.6f).hardware.isEmpty())
+    }
+
+    @Test
+    fun stitchingOpeningsAndPatterns() {
+        val sq = listOf(Pt(0f, 0f), Pt(4f, 0f), Pt(4f, 4f), Pt(0f, 4f))
+        val inner = Pieces.inset(sq, 0.5f)
+        assertEquals(Pt(0.5f, 0.5f), inner[0])
+        assertEquals(Pt(3.5f, 3.5f), inner[2])
+        // Same inwards whichever way round the outline runs.
+        assertEquals(Pt(0.5f, 0.5f), Pieces.inset(sq.reversed(), 0.5f).first { it.x < 1f && it.y < 1f })
+        assertEquals(4, Pieces.openingBand(sq, Pieces.edgeFacing(sq, Side4.TOP)).size)
+        assertTrue(Pieces.blanketTicks(sq).size >= 40)
+        Pattern.entries.filter { it != Pattern.NONE }.forEach { assertTrue(it.name, Pieces.patternLines(sq, it, 1f).isNotEmpty()) }
+        assertTrue(Pieces.patternLines(sq, Pattern.NONE, 1f).isEmpty())
+    }
+
+    @Test
+    fun baseFillsFollowPanelsAndPiecesSplitThem() {
+        val d = Garments.dims(jean)
+        val at = Pt(5f, d.rise + 3f)
+        val panel = Garments.panel(jean, GarmentSide.FRONT, at)
+        assertNotNull(panel)
+        val filled = Garments.fill(jean, GarmentSide.FRONT, at, 2)
+        assertEquals(1, filled.front.fills.size)
+        assertEquals(4, Garments.fill(filled, GarmentSide.FRONT, at, 4).front.fills.single().fabric)
+        assertTrue(Garments.unfill(filled, GarmentSide.FRONT, at).front.fills.isEmpty())
+        assertEquals(jean, Garments.fill(jean, GarmentSide.FRONT, Pt(40f, 40f), 2))
+        // A double knee across the leg makes the panel above it smaller.
+        val (withKnee, _) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
+        val smaller = Garments.panel(withKnee, GarmentSide.FRONT, at)!!
+        val area = { p: List<Pt> -> abs(p.indices.sumOf { i -> val a = p[i]; val b = p[(i + 1) % p.size]; (a.x * b.y - b.x * a.y).toDouble() }) / 2 }
+        assertTrue(area(smaller) < area(panel!!) * 0.8)
+    }
+}

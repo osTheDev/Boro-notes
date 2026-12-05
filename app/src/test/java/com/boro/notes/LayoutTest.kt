@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isFocused
@@ -246,12 +247,67 @@ class CoverDesignsLayoutTest {
 
         rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PRESET_PREFIX}JEANS_FRONT").performClick()
+        rule.onNodeWithTag("wheel-freeform").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("${com.boro.notes.ui.TAG_PRESET_PREFIX}JEANS_FRONT").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_SKETCH_EDITOR).assertIsDisplayed()
         assertEquals("Jeans (front)", designsVm.sketch.value!!.name)
         rule.onNodeWithTag(com.boro.notes.ui.TAG_CANVAS).assertIsDisplayed()
         rule.onNodeWithTag("navDesigns").assertDoesNotExist()
+    }
+
+    @Test
+    fun wheelOpensAGeneratedGarmentAndPiecesAreLayers() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = com.boro.notes.ui.DesignsViewModel(designs, notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-CARPENTER-BASIC").assertIsDisplayed()
+        rule.onNodeWithTag("wheel-JEAN-WIDE").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_EDITOR).assertIsDisplayed()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).assertIsDisplayed()
+        rule.onNodeWithTag("navDesigns").assertDoesNotExist()
+        assertEquals("Wide jeans", designsVm.garment.value!!.name)
+        // Add a double knee: it's a layer, picked and ready to place by number.
+        rule.onNodeWithTag("garment-add").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("add-KNEE").performClick()
+        rule.waitForIdle()
+        val knee = designsVm.garment.value!!.garment.front.pieces.single()
+        rule.onNodeWithTag("garment-piece").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("piece-height-plus").performScrollTo().performClick()
+        rule.waitForIdle()
+        val taller = designsVm.garment.value!!.garment.front.pieces.single()
+        assertEquals(com.boro.notes.garment.Pieces.bounds(knee).height + 0.25f, com.boro.notes.garment.Pieces.bounds(taller).height, 0.01f)
+        assertTrue(designsVm.garment.value!!.canUndo)
+    }
+
+    @Test
+    fun measurementsAreTypedIntoAProfile() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designsVm = com.boro.notes.ui.DesignsViewModel(FakeDesignRepository(), notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-measurements").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_MEASUREMENTS).assertIsDisplayed()
+        rule.onNodeWithTag("measure-waist").performScrollTo().performTextInput("30")
+        rule.waitForIdle()
+        assertEquals(30f, designsVm.profiles.value.single().body["waist"]!!, 0.01f)
     }
 }
 
