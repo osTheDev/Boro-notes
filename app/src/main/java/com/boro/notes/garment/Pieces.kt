@@ -20,12 +20,13 @@ import kotlin.math.sin
  */
 
 @Serializable
-enum class PieceKind(val label: String) {
+enum class PieceKind(val label: String, val inMenu: Boolean = true) {
     PATCH("Patch pocket"),
     PANEL("Panel"),
     KNEE("Double knee"),
-    KNEE_PATCH("Knee patch"),
-    SASHIKO("Sashiko patch"),
+    // Older pieces, still drawn but no longer offered: a panel does both now (any shape, any pattern).
+    KNEE_PATCH("Knee patch", inMenu = false),
+    SASHIKO("Sashiko patch", inMenu = false),
 }
 
 /** Stitching drawn inside a piece: quilting or sashiko. */
@@ -70,6 +71,10 @@ data class Piece(
     /** Blanket stitch round the edge, like a sashiko patch. */
     val blanket: Boolean = false,
     val hardware: List<Hardware> = emptyList(),
+    /** A circle or oval instead of a straight-sided shape. */
+    val round: Boolean = false,
+    /** Resizing keeps its proportions (a circle stays a circle). */
+    val keepRatio: Boolean = true,
 ) {
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
 }
@@ -129,7 +134,9 @@ object Pieces {
                 val cx = mid(y0 + 2f)
                 Piece(id, kind.label, kind, flat(rect(cx - 2.5f, y0, cx + 2.5f, y0 + 4f)))
             }
-            PieceKind.KNEE -> Piece(id, kind.label, kind, flat(kneePanel(d, k - 5f, k + 4f)), mirror = true)
+            // The classic carpenter double knee: from just below the crotch to well under the knee,
+            // seam to seam on both legs.
+            PieceKind.KNEE -> Piece(id, kind.label, kind, flat(kneePanel(d, d.rise - 1f, minOf(k + 5f, d.inseam + d.rise - 3f))), mirror = true)
             PieceKind.KNEE_PATCH -> {
                 val cx = mid(k)
                 Piece(id, kind.label, kind, flat(clipped(cx - 3.25f, k - 2.75f, cx + 3.25f, k + 2.75f, 0.9f)), pattern = Pattern.LINES, spacing = Pattern.LINES.spacing)
@@ -142,12 +149,108 @@ object Pieces {
         }
     }
 
-    /** A double knee panel on the right leg from [y0] to [y1], its sides on the leg seams. */
+    /**
+     * A double knee panel on the right leg from [y0] to [y1]. Its sides follow the leg seams point
+     * for point, so it hugs the curve of the leg and a split stays on the seams.
+     */
     fun kneePanel(d: Dims, y0: Float, y1: Float): List<Pt> {
         val seams = Garments.legSeams(d)
         val out = seams[0]
         val inn = seams[1]
-        return listOf(Pt(Garments.xAt(inn, y0), y0), Pt(Garments.xAt(out, y0), y0), Pt(Garments.xAt(out, y1), y1), Pt(Garments.xAt(inn, y1), y1))
+        // The seams' own heights, read back with xAt so every point agrees with the seam lookup
+        // used everywhere else (the inseam curls slightly at the crotch).
+        fun side(seam: List<Pt>) = seam.map { it.y }.filter { it > y0 + 0.05f && it < y1 - 0.05f }.distinct().sorted().map { Pt(Garments.xAt(seam, it), it) }
+        val outSide = side(out)
+        val inSide = side(inn).reversed()
+        return listOf(Pt(Garments.xAt(inn, y0), y0), Pt(Garments.xAt(out, y0), y0)) + outSide +
+            listOf(Pt(Garments.xAt(out, y1), y1), Pt(Garments.xAt(inn, y1), y1)) + inSide
+    }
+
+    /** A double knee nobody has reshaped: still exactly seam to seam with straight top and bottom. */
+    fun isPlainKnee(p: Piece, d: Dims): Boolean {
+        if (p.kind != PieceKind.KNEE) return false
+        val b = bounds(p)
+        val seams = Garments.legSeams(d).take(2)
+        val pts = p.pts()
+        // Every point on a seam, and a level top and bottom (two corners each).
+        return pts.all { pt -> seams.any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.03f } } &&
+            pts.count { abs(it.y - b.minY) < 0.01f } == 2 && pts.count { abs(it.y - b.maxY) < 0.01f } == 2
+    }
+
+    /** An oval of [n] points filling the box. */
+    fun oval(x0: Float, y0: Float, x1: Float, y1: Float, n: Int = 48): List<Pt> {
+        val c = Pt((x0 + x1) / 2, (y0 + y1) / 2)
+        val rx = (x1 - x0) / 2
+        val ry = (y1 - y0) / 2
+        return (0 until n).map { i -> val a = i * 2 * PI / n - PI / 2; Pt(c.x + rx * cos(a).toFloat(), c.y + ry * sin(a).toFloat()) }
+    }
+
+    /** A new round panel: a 5 in circle a little above the knee. */
+    fun makeRound(g: Garment, id: String): Piece {
+        val d = Garments.dims(g)
+        val seams = Garments.legSeams(d)
+        val y = d.kneeLine - 6f
+        val cx = (Garments.xAt(seams[0], y) + Garments.xAt(seams[1], y)) / 2
+        return Piece(id, "Round panel", PieceKind.PANEL, flat(oval(cx - 2.5f, y - 2.5f, cx + 2.5f, y + 2.5f)), round = true)
+    }
+
+    /** Turns a panel into a rectangle or a circle the size of its box (a circle takes the shorter side). */
+    fun setShape(p: Piece, round: Boolean): Piece {
+        if (p.kind == PieceKind.KNEE || p.kind == PieceKind.PATCH) return p
+        val b = bounds(p)
+        val kind = PieceKind.PANEL
+        return if (round) {
+            val r = minOf(b.width, b.height) / 2
+            val c = b.centre
+            p.copy(kind = kind, round = true, keepRatio = true, points = flat(oval(c.x - r, c.y - r, c.x + r, c.y + r)))
+        } else {
+            p.copy(kind = kind, round = false, points = flat(rect(b.minX, b.minY, b.maxX, b.maxY)))
+        }
+    }
+
+    /** Cuts the piece across at [y] (default: halfway) into a top and a bottom piece, e.g. a segmented double knee. */
+    fun split(g: Garment, side: GarmentSide, id: String, y: Float? = null): Pair<Garment, String?> {
+        val art = g.art(side)
+        val p = art.pieces.firstOrNull { it.id == id } ?: return g to null
+        val b = bounds(p)
+        val cut = y ?: Garments.snapToStep(b.centre.y, g.units)
+        if (cut <= b.minY + 0.5f || cut >= b.maxY - 0.5f) return g to null
+        val top = clipY(p.pts(), cut, keepAbove = true)
+        val bottom = clipY(p.pts(), cut, keepAbove = false)
+        if (top.size < 3 || bottom.size < 3) return g to null
+        val nid = nextId(g)
+        if (isPlainKnee(p, Garments.dims(g))) {
+            val d = Garments.dims(g)
+            return split(g, side, id, cut, kneePanel(d, b.minY, cut), kneePanel(d, cut, b.maxY), nid)
+        }
+        return split(g, side, id, cut, top, bottom, nid)
+    }
+
+    private fun split(g: Garment, side: GarmentSide, id: String, cut: Float, top: List<Pt>, bottom: List<Pt>, nid: String): Pair<Garment, String?> {
+        val art = g.art(side)
+        val p = art.pieces.first { it.id == id }
+        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut })
+        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut })
+        val i = art.pieces.indexOf(p)
+        val list = art.pieces.toMutableList().apply { set(i, a); add(i + 1, z) }
+        return g.withArt(side, art.copy(pieces = list)) to nid
+    }
+
+    /** The part of a closed outline above (or below) the line y = [cut]. */
+    private fun clipY(pts: List<Pt>, cut: Float, keepAbove: Boolean): List<Pt> {
+        fun inside(q: Pt) = if (keepAbove) q.y <= cut else q.y >= cut
+        val out = ArrayList<Pt>()
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            if (inside(a)) out += a
+            if (inside(a) != inside(b) && a.y != b.y) {
+                val t = (cut - a.y) / (b.y - a.y)
+                out += Pt(a.x + (b.x - a.x) * t, cut)
+            }
+        }
+        // Drop repeats where a corner sat right on the cut.
+        return out.filterIndexed { i, q -> i == 0 || q.dist(out[i - 1]) > 1e-4f }
     }
 
     // ---- Layers ----
@@ -163,6 +266,15 @@ object Pieces {
         val art = g.art(side)
         val count = art.pieces.count { it.kind == kind }
         val piece = make(kind, g, id).let { if (count > 0) it.copy(name = "${kind.label} ${count + 1}") else it }
+        return g.withArt(side, art.copy(pieces = art.pieces + piece)) to id
+    }
+
+    /** Adds a round panel on top. */
+    fun addRound(g: Garment, side: GarmentSide): Pair<Garment, String> {
+        val id = nextId(g)
+        val art = g.art(side)
+        val count = art.pieces.count { it.round }
+        val piece = makeRound(g, id).let { if (count > 0) it.copy(name = "Round panel ${count + 1}") else it }
         return g.withArt(side, art.copy(pieces = art.pieces + piece)) to id
     }
 
@@ -335,10 +447,20 @@ object Pieces {
         val b = bounds(p)
         if (b.height <= 0f || h < 0.5f || h > MAX_SIZE || h.isNaN()) return p
         val k = h / b.height
-        val pts = p.pts().map { Pt(it.x, b.minY + (it.y - b.minY) * k) }
-        val hw = p.hardware.map { it.copy(y = b.minY + (it.y - b.minY) * k) }
-        val out = p.copy(points = flat(pts), hardware = hw)
-        return if (p.kind == PieceKind.KNEE && d != null) onSeams(out, d) else out
+        val cx = b.centre.x
+        val kx = if (p.round && p.keepRatio) k else 1f
+        val out = mapPts(p, { cx + (it - cx) * kx }, { b.minY + (it - b.minY) * k })
+        return knee(p, out, d)
+    }
+
+    /** A stretched double knee: rebuilt seam to seam if it was plain, else its seam points put back on the seams. */
+    private fun knee(before: Piece, after: Piece, d: Dims?): Piece {
+        if (before.kind != PieceKind.KNEE || d == null) return after
+        if (isPlainKnee(before, d)) {
+            val b = bounds(after)
+            return after.copy(points = flat(kneePanel(d, b.minY, b.maxY)))
+        }
+        return onSeams(after, d)
     }
 
     /** Stretches the piece to [w] wide about its middle. */
@@ -346,11 +468,9 @@ object Pieces {
         val b = bounds(p)
         if (b.width <= 0f || w < 0.5f || w > MAX_SIZE || w.isNaN()) return p
         val k = w / b.width
-        val cx = b.centre.x
-        return p.copy(
-            points = flat(p.pts().map { Pt(cx + (it.x - cx) * k, it.y) }),
-            hardware = p.hardware.map { it.copy(x = cx + (it.x - cx) * k) },
-        )
+        val c = b.centre
+        val ky = if (p.round && p.keepRatio) k else 1f
+        return mapPts(p, { c.x + (it - c.x) * k }, { c.y + (it - c.y) * ky })
     }
 
     /** Picks a pattern at its own natural spacing. */
@@ -381,7 +501,15 @@ object Pieces {
             Side4.RIGHT -> { val t = to.coerceIn(b.minX + min, b.minX + MAX_SIZE); mapPts(p, { along(it, b.minX, b.maxX, b.minX, t) }, { it }) }
             Side4.NONE -> p
         }
-        return if (p.kind == PieceKind.KNEE && d != null) onSeams(out, d) else out
+        if (p.round && p.keepRatio && side != Side4.NONE) {
+            // A circle grows the same both ways: the other axis follows, about its middle.
+            val nb = bounds(out)
+            val k = if (side == Side4.TOP || side == Side4.BOTTOM) nb.height / b.height else nb.width / b.width
+            val c = nb.centre
+            return if (side == Side4.TOP || side == Side4.BOTTOM) mapPts(out, { c.x + (it - c.x) * k }, { it })
+            else mapPts(out, { it }, { c.y + (it - c.y) * k })
+        }
+        return knee(p, out, d)
     }
 
     private fun mapPts(p: Piece, fx: (Float) -> Float, fy: (Float) -> Float): Piece = p.copy(

@@ -103,8 +103,8 @@ class GarmentTest {
         val up = Pieces.reorder(g2, GarmentSide.FRONT, patch, 1)
         assertEquals(listOf(knee, patch), up.front.pieces.map { it.id })
         val at = Pieces.bounds(p).centre
-        assertEquals(patch, Pieces.pieceAt(g2.front, at)?.id)
-        val hidden = Pieces.update(g2, GarmentSide.FRONT, patch) { it.copy(hidden = true) }
+        assertEquals(patch, Pieces.pieceAt(g1.front, at)?.id)
+        val hidden = Pieces.update(g1, GarmentSide.FRONT, patch) { it.copy(hidden = true) }
         assertNull(Pieces.pieceAt(hidden.front, at))
         assertTrue(Pieces.remove(g2, GarmentSide.FRONT, patch).front.pieces.none { it.id == patch })
     }
@@ -122,14 +122,57 @@ class GarmentTest {
         val b = Pieces.bounds(k)
         val withPoint = Pieces.insertPoint(k, Pt(b.centre.x, b.maxY + 0.1f), 0.5f)
         assertNotNull(withPoint)
-        assertEquals(5, withPoint!!.pts().size)
+        assertEquals(k.pts().size + 1, withPoint!!.pts().size)
         val i = Pieces.nearestVertex(withPoint, Pt(b.centre.x, b.maxY), 0.3f)!!
         val angled = Pieces.movePoint(withPoint, i, Pt(b.centre.x, b.maxY + 2f))
         assertEquals(b.maxY + 2f, Pieces.bounds(angled).maxY, 0.01f)
-        assertEquals(4, Pieces.removePoint(angled, i).pts().size)
+        assertEquals(k.pts().size, Pieces.removePoint(angled, i).pts().size)
         // Taller keeps the sides on the seams.
         val taller = Pieces.setHeight(k, 12f, d)
         taller.pts().forEach { pt -> assertTrue(seams.take(2).any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.01f }) }
+        // The classic carpenter knee: from just under the crotch to below the knee.
+        assertEquals(d.rise - 1f, b.minY, 0.01f)
+        assertTrue(b.maxY > d.kneeLine + 3f)
+        assertTrue(Pieces.isPlainKnee(k, d))
+        // Shortened from the bottom it is rebuilt seam to seam, so it still hugs the leg.
+        val short = Pieces.stretch(k, Side4.BOTTOM, d.kneeLine, d)
+        assertEquals(d.kneeLine, Pieces.bounds(short).maxY, 0.01f)
+        assertTrue(Pieces.isPlainKnee(short, d))
+        // Split into segments, both still on the seams and stacked.
+        val (split, bottomId) = Pieces.split(g, GarmentSide.FRONT, id, d.kneeLine)
+        assertNotNull(bottomId)
+        val (top, bottom) = split.front.pieces
+        assertEquals(d.kneeLine, Pieces.bounds(top).maxY, 0.01f)
+        assertEquals(d.kneeLine, Pieces.bounds(bottom).minY, 0.01f)
+        assertTrue(Pieces.isPlainKnee(top, d))
+        assertTrue(Pieces.isPlainKnee(bottom, d))
+        assertTrue(bottom.mirror)
+    }
+
+    @Test
+    fun roundPanelsStayRoundUntilUnlocked() {
+        val (g, id) = Pieces.addRound(jean, GarmentSide.FRONT)
+        val c = g.front.pieces.single { it.id == id }
+        assertTrue(c.round && c.keepRatio)
+        val b = Pieces.bounds(c)
+        assertEquals(b.width, b.height, 0.01f)
+        // Dragging one side grows it both ways.
+        val big = Pieces.bounds(Pieces.stretch(c, Side4.RIGHT, b.maxX + 2f))
+        assertEquals(big.width, big.height, 0.02f)
+        assertEquals(Pieces.bounds(Pieces.setWidth(c, 8f)).height, 8f, 0.02f)
+        // Unlocked, it stretches into an oval.
+        val oval = Pieces.bounds(Pieces.stretch(c.copy(keepRatio = false), Side4.BOTTOM, b.maxY + 3f))
+        assertEquals(b.width, oval.width, 0.01f)
+        assertEquals(b.height + 3f, oval.height, 0.01f)
+        // A rectangle panel becomes a circle and back.
+        val (g2, rid) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PANEL)
+        val rect = g2.front.pieces.single { it.id == rid }
+        val round = Pieces.setShape(rect, true)
+        assertTrue(round.round)
+        assertEquals(Pieces.bounds(round).width, Pieces.bounds(round).height, 0.01f)
+        assertEquals(4, Pieces.setShape(round, false).pts().size)
+        // Old sashiko patches and knee patches aren't offered any more.
+        assertTrue(PieceKind.entries.filter { it.inMenu }.none { it == PieceKind.SASHIKO || it == PieceKind.KNEE_PATCH })
     }
 
     @Test
@@ -215,7 +258,7 @@ class GarmentTest {
         assertEquals(jean, Garments.fill(jean, GarmentSide.FRONT, Pt(40f, 40f), 2))
         // A double knee across the leg makes the panel above it smaller.
         val (withKnee, _) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
-        val smaller = Garments.panel(withKnee, GarmentSide.FRONT, at)!!
+        val smaller = Garments.panel(withKnee, GarmentSide.FRONT, Pt(5f, d.rise + 3f))!!
         val area = { p: List<Pt> -> abs(p.indices.sumOf { i -> val a = p[i]; val b = p[(i + 1) % p.size]; (a.x * b.y - b.x * a.y).toDouble() }) / 2 }
         assertTrue(area(smaller) < area(panel!!) * 0.8)
     }
