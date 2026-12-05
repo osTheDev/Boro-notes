@@ -217,7 +217,7 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
                         }
                     }
                 }
-                TarotMode.MAT -> Box(Modifier.fillMaxSize()) {
+                TarotMode.MAT -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     // The mat sits inset like a cloth on a table, clear of the gesture bar.
                     CardMat(mat, vm, Modifier.fillMaxSize().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
                     val shown = info
@@ -231,8 +231,8 @@ fun TarotScreen(vm: TarotViewModel, wide: Boolean) {
                                 .align(Alignment.TopEnd)
                                 .navigationBarsPadding()
                                 .padding(top = 8.dp, end = 24.dp, bottom = 24.dp)
-                                .widthIn(max = 380.dp)
-                                .fillMaxWidth(0.42f)
+                                // Wide enough to read (facts are two columns); never more than half the mat.
+                                .width(minOf(400.dp, maxOf(340.dp, maxWidth * 0.42f), maxWidth * 0.6f))
                                 .fillMaxHeight()
                                 .testTag(TAG_TAROT_INFO),
                         ) {
