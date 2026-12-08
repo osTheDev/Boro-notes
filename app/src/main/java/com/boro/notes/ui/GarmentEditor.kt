@@ -649,7 +649,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                             val pts = piece!!.pts()
                                             val n = listOf(pts[(vertex - 1 + pts.size) % pts.size], pts[(vertex + 1) % pts.size])
                                             val snapped = Pieces.snapPoint(at, n, current, tol * 0.7f)
-                                            updatePiece(record = false) { Pieces.movePoint(piece, vertex, snapped) }
+                                            updatePiece(record = false) { Pieces.movePoint(piece, vertex, snapped, drawing.dims) }
                                             chip = "Point · " + Garments.format(snapped.y, units) + " down from waist"
                                         }
                                         dragsPiece -> {
