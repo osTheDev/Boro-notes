@@ -7,6 +7,9 @@ import com.boro.notes.garment.GarmentSide
 import com.boro.notes.garment.Garments
 import com.boro.notes.garment.Landmark
 import com.boro.notes.garment.LineKind
+import com.boro.notes.garment.Mark
+import com.boro.notes.garment.MarkStyle
+import com.boro.notes.garment.Marks
 import com.boro.notes.garment.Pattern
 import com.boro.notes.garment.PieceKind
 import com.boro.notes.garment.Pieces
@@ -270,5 +273,69 @@ class GarmentTest {
         val smaller = Garments.panel(withKnee, GarmentSide.FRONT, Pt(5f, d.rise + 3f))!!
         val area = { p: List<Pt> -> abs(p.indices.sumOf { i -> val a = p[i]; val b = p[(i + 1) % p.size]; (a.x * b.y - b.x * a.y).toDouble() }) / 2 }
         assertTrue(area(smaller) < area(panel!!) * 0.8)
+    }
+
+    @Test
+    fun doubleKneeShowsOnlyItsCorners() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.KNEE)
+        val d = Garments.dims(g)
+        val knee = g.front.pieces.first { it.id == id }
+        assertTrue(knee.pts().size > 6)
+        val handles = Pieces.handles(knee, d)
+        assertEquals(4, handles.size)
+        val b = Pieces.bounds(knee)
+        handles.forEach { i -> val y = knee.pts()[i].y; assertTrue(abs(y - b.minY) < 0.01f || abs(y - b.maxY) < 0.01f) }
+        // A side point can't be grabbed; a corner can.
+        val side = knee.pts().first { it.y > b.minY + 2f && it.y < b.maxY - 2f }
+        assertNull(Pieces.nearestVertex(knee, side, 0.3f, d))
+        assertNotNull(Pieces.nearestVertex(knee, knee.pts()[0], 0.3f, d))
+        // Other pieces keep every point.
+        val patch = Pieces.make(PieceKind.PATCH, jean, "x")
+        assertEquals(4, Pieces.handles(patch, d).size)
+    }
+
+    @Test
+    fun marksSnapToEdgesAndMoveWithTheirPiece() {
+        val (g, id) = Pieces.add(jean, GarmentSide.FRONT, PieceKind.PATCH)
+        val patch = g.front.pieces.first { it.id == id }
+        val b = Pieces.bounds(patch)
+        val drawing = Garments.draw(g, GarmentSide.FRONT)
+        val targets = Marks.targets(drawing, g.front)
+        val corners = Marks.corners(targets)
+        // A point near a corner lands on it; near an edge, on the edge.
+        val c = Marks.snap(Pt(b.minX + 0.1f, b.minY + 0.1f), targets, 0.3f, corners)!!
+        assertTrue(c.corner)
+        assertEquals(b.minX, c.at.x, 0.01f)
+        val e = Marks.snap(Pt(b.minX + 2f, b.minY + 0.15f), targets, 0.3f, corners)!!
+        assertEquals(b.minY, e.at.y, 0.01f)
+        // A line drawn across the pocket, a touch off level and short of the far side, ends level on that side.
+        val start = Pt(b.minX, b.minY + 2f)
+        val end = Marks.lineEnd(start, Pt(b.maxX - 0.15f, b.minY + 2.1f), targets, Pt(0f, 1f), 0.3f, corners)
+        assertEquals(b.maxX, end.x, 0.02f)
+        assertEquals(start.y, end.y, 0.01f)
+        // Drawn on the pocket, it belongs to the pocket and moves with it.
+        val line = Mark(Pieces.flat(listOf(start, end)), MarkStyle.DOTS)
+        val g2 = Marks.add(g, GarmentSide.FRONT, line)
+        assertTrue(g2.front.marks.isEmpty())
+        val p2 = g2.front.pieces.first { it.id == id }
+        assertEquals(1, p2.marks.size)
+        val movedPiece = Pieces.move(p2, 1f, 2f)
+        assertEquals(start.x + 1f, movedPiece.marks[0].pts()[0].x, 0.001f)
+        assertEquals(start.y + 2f, movedPiece.marks[0].pts()[0].y, 0.001f)
+        // Off every piece (e.g. on a front pocket line) it sits on the base, and can mirror.
+        val pocket = drawing.lines.filter { it.kind == LineKind.SEAM }.first { l -> l.pts.size > 10 && l.pts.all { it.x > 0 } }
+        val onPocket = Marks.snap(pocket.pts[5] + Pt(0.1f, 0f), targets, 0.3f, corners)!!
+        assertTrue(onPocket.at.dist(pocket.pts[5]) < 0.15f)
+        val g3 = Marks.add(g2, GarmentSide.FRONT, Mark(Pieces.flat(listOf(onPocket.at)), mirror = true))
+        assertEquals(1, g3.front.marks.size)
+        assertEquals(2, Marks.all(g3.front.marks).size)
+        // JSON keeps them; rubbing out takes the nearest away.
+        assertEquals(g3, Garments.decode(Garments.encode(g3)))
+        val g4 = Marks.removeNear(g3, GarmentSide.FRONT, Pt(-onPocket.at.x, onPocket.at.y), 0.3f)
+        assertTrue(g4.front.marks.isEmpty())
+        val g5 = Marks.removeNear(g4, GarmentSide.FRONT, Pt((start.x + end.x) / 2, start.y + 0.1f), 0.3f)
+        assertTrue(g5.front.pieces.first { it.id == id }.marks.isEmpty())
+        // Old designs with no marks still read.
+        assertEquals(jean, Garments.decode(Garments.encode(jean).replace(",\"marks\":[]", "")))
     }
 }

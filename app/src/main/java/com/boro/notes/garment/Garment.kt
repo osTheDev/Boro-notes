@@ -104,9 +104,14 @@ data class Features(
 @Serializable
 data class FillSeed(val x: Float, val y: Float, val fabric: Int)
 
-/** What sits on one side of the garment: base fills and the pieces, bottom layer first. */
+/** What sits on one side of the garment: base fills, base marks and the pieces, bottom layer first. */
 @Serializable
-data class SideArt(val fills: List<FillSeed> = emptyList(), val pieces: List<Piece> = emptyList())
+data class SideArt(
+    val fills: List<FillSeed> = emptyList(),
+    val pieces: List<Piece> = emptyList(),
+    /** Points and stitch/dot lines on the base (not on any piece). */
+    val marks: List<Mark> = emptyList(),
+)
 
 @Serializable
 data class Garment(

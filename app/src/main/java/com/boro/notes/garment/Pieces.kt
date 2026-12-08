@@ -75,6 +75,8 @@ data class Piece(
     val round: Boolean = false,
     /** Resizing keeps its proportions (a circle stays a circle). */
     val keepRatio: Boolean = true,
+    /** Points and stitch/dot lines drawn on the piece; they move and mirror with it. */
+    val marks: List<Mark> = emptyList(),
 ) {
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
 }
@@ -249,8 +251,9 @@ object Pieces {
     private fun split(g: Garment, side: GarmentSide, id: String, cut: Float, top: List<Pt>, bottom: List<Pt>, nid: String): Pair<Garment, String?> {
         val art = g.art(side)
         val p = art.pieces.first { it.id == id }
-        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut })
-        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut })
+        fun above(m: Mark) = m.pts().let { q -> q.sumOf { it.y.toDouble() } / q.size.coerceAtLeast(1) } < cut
+        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut }, marks = p.marks.filter(::above))
+        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut }, marks = p.marks.filterNot(::above))
         val i = art.pieces.indexOf(p)
         val list = art.pieces.toMutableList().apply { set(i, a); add(i + 1, z) }
         return g.withArt(side, art.copy(pieces = list)) to nid
@@ -338,12 +341,29 @@ object Pieces {
     fun move(p: Piece, dx: Float, dy: Float): Piece = p.copy(
         points = p.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy },
         hardware = p.hardware.map { it.copy(x = it.x + dx, y = it.y + dy) },
+        marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy }) },
     )
 
-    fun nearestVertex(p: Piece, at: Pt, tol: Float): Int? {
+    fun nearestVertex(p: Piece, at: Pt, tol: Float, d: Dims? = null): Int? {
         val pts = p.pts()
-        val i = pts.indices.minByOrNull { pts[it].dist(at) } ?: return null
+        val i = handles(p, d).minByOrNull { pts[it].dist(at) } ?: return null
         return if (pts[i].dist(at) <= tol) i else null
+    }
+
+    /**
+     * The points you can grab. A double knee's sides follow the leg seam point for point (so it
+     * hugs the leg); those in-between seam points aren't shown or grabbed, only its corners and
+     * any point that leaves the seam.
+     */
+    fun handles(p: Piece, d: Dims?): List<Int> {
+        val pts = p.pts()
+        if (p.kind != PieceKind.KNEE || d == null || pts.size < 5) return pts.indices.toList()
+        val seams = Garments.legSeams(d)
+        fun seamOf(q: Pt): Int = seams.indexOfFirst { abs(Garments.xAt(it, q.y) - q.x) < 0.05f }
+        return pts.indices.filter { i ->
+            val s = seamOf(pts[i])
+            s < 0 || seamOf(pts[(i - 1 + pts.size) % pts.size]) != s || seamOf(pts[(i + 1) % pts.size]) != s
+        }
     }
 
     private fun nearestOnSegment(p: Pt, a: Pt, b: Pt): Pt {
@@ -384,7 +404,7 @@ object Pieces {
     }
 
     /** The seam direction (unit) nearest [at], or straight down. */
-    private fun seamDirection(seams: List<List<Pt>>, at: Pt): Pt {
+    fun seamDirection(seams: List<List<Pt>>, at: Pt): Pt {
         var best: Pt? = null
         var bestD = Float.MAX_VALUE
         for (s in seams) for (i in 0 until s.size - 1) {
@@ -535,6 +555,7 @@ object Pieces {
     private fun mapPts(p: Piece, fx: (Float) -> Float, fy: (Float) -> Float): Piece = p.copy(
         points = flat(p.pts().map { Pt(fx(it.x), fy(it.y)) }),
         hardware = p.hardware.map { it.copy(x = fx(it.x), y = fy(it.y)) },
+        marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) fx(v) else fy(v) }) },
     )
 
     /** Puts points that were on a leg seam back on it (after the piece is stretched). */
