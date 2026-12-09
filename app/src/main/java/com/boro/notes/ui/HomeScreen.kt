@@ -499,6 +499,9 @@ private fun CustomizeSheet(look: LookSettings, onChange: (LookSettings) -> Unit)
             }
         }
 
+        SheetLabel("Designs desk")
+        Column { DeskSettings(look, onChange) }
+
         HorizontalDivider()
         TilesSection(look, onChange)
     }

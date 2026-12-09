@@ -6,6 +6,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.data.Idea
@@ -54,6 +59,42 @@ class CoverStudioLayoutTest {
         rule.onNodeWithTag("pad-straighten").assertIsDisplayed()
         rule.onNodeWithTag("pad-level-1").performClick()
         rule.waitForIdle()
+    }
+
+    @Test
+    fun deskPaperIsSetFromTheTabBar() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas)
+        var look by mutableStateOf(com.boro.notes.ui.theme.LookSettings())
+        rule.setContent {
+            com.boro.notes.ui.BoroRoot(
+                notesVm, designsVm,
+                com.boro.notes.ui.TasksViewModel(FakeTaskRepository()),
+                com.boro.notes.ui.JournalViewModel(FakeJournalRepository()),
+                com.boro.notes.ui.TrashViewModel(FakeNoteRepository(), FakeDesignRepository(), FakeJournalRepository(), FakeProjectRepository(), FakeIdeaRepository()),
+                projectsVm, ideasVm,
+                look = look, onLookChange = { look = it },
+            )
+        }
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        // On the cover screen the four tabs and the desk button share one row.
+        rule.onNodeWithTag("studio-tab-PROJECTS").assertIsDisplayed()
+        rule.onNodeWithTag("studio-desk").assertIsDisplayed()
+        rule.onNodeWithTag("studio-desk").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("desk-paper-3").performClick()
+        rule.onNodeWithTag("desk-grid-2").performClick()
+        rule.onNodeWithTag("desk-grain").performClick()
+        rule.waitForIdle()
+        assertEquals(3, look.deskPaper)
+        assertEquals(com.boro.notes.ui.theme.DeskGrid.GRAPH, look.deskGrid)
+        assertEquals(false, look.deskGrain)
     }
 
     @Test
@@ -199,5 +240,24 @@ class InnerStudioLayoutTest {
         rule.onNodeWithTag("collage-viewer-close").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("collage-viewer").assertDoesNotExist()
+
+        // The pen: one finger draws a red arrow on the board; "Remove last mark" takes it off.
+        rule.onNodeWithTag("collage-edit-mode").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("collage-pen").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("pen-arrow").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_COLLAGE).performTouchInput {
+            swipe(Offset(width * 0.2f, height * 0.45f), Offset(width * 0.7f, height * 0.5f), durationMillis = 300)
+        }
+        rule.waitForIdle()
+        val marks = ideasVm.open.value!!.collage.marks
+        assertEquals(1, marks.size)
+        assertTrue(marks.single().arrow)
+        assertEquals(1, ideasVm.open.value!!.collage.items.size) // the pen doesn't move things
+        rule.onNodeWithTag("pen-last").performClick()
+        rule.waitForIdle()
+        assertTrue(ideasVm.open.value!!.collage.marks.isEmpty())
     }
 }

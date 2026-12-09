@@ -121,6 +121,19 @@ import androidx.compose.ui.geometry.Offset
 import com.boro.notes.studio.CollageItem
 import com.boro.notes.studio.CollageKind
 import com.boro.notes.studio.StudioJson
+import com.boro.notes.studio.BoardMark
+import com.boro.notes.sketch.Pt
+import com.boro.notes.ui.theme.DeskGrid
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -130,7 +143,17 @@ const val TAG_IDEA_PREFIX = "idea-"
 const val TAG_COLLAGE = "collageEditor"
 
 private val NOTE_COLOURS = listOf(0xFFF3E3A6, 0xFFF2C7B8, 0xFFCFE0C3, 0xFFC9D6EA, 0xFFFFFFFF, 0xFF1E2A47)
-private val BOARD_PAPERS = listOf("Cream" to 0xFFF6EFDF, "Kraft" to 0xFFD9C3A0, "Cork" to 0xFFC49A6C, "Indigo" to 0xFF1F2A44, "Charcoal" to 0xFF2A2A2A, "White" to 0xFFFFFFFF)
+private val BOARD_PAPERS = listOf(
+    "Cream" to 0xFFF6EFDF, "Kraft" to 0xFFD9C3A0, "Cork" to 0xFFC49A6C, "Indigo" to 0xFF1F2A44, "Charcoal" to 0xFF2A2A2A, "White" to 0xFFFFFFFF,
+    "Newsprint" to 0xFFE7E5E0, "Ink" to 0xFF19191C, "Walnut" to 0xFF3A2E25,
+)
+
+/** Pen inks: red pencil first, like marking up a moodboard. */
+private val BOARD_PEN_COLOURS = listOf(0xFFC62828, 0xFF2B2B2B, 0xFFFFFFFF, 0xFF2E4A7D, 0xFFE0A21B, 0xFF2E7D32)
+private val BOARD_PEN_SIZES = listOf("Fine" to 1.6f, "Medium" to 2.6f, "Bold" to 4.5f)
+
+/** Grid squares across one board width. */
+private const val BOARD_CELLS = 18f
 
 /** The Sketch tab: a grid of quick ideas (sketches and collages), filtered by collection. */
 @Composable
@@ -140,7 +163,8 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
     val collections by vm.collections.collectAsStateWithLifecycle()
     val current by vm.collection.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
-    Box(modifier.fillMaxSize().testTag(TAG_SKETCH_BOARD)) {
+    val desk = rememberDesk()
+    Box(modifier.fillMaxSize().deskPaper(desk).testTag(TAG_SKETCH_BOARD)) {
         Column(Modifier.fillMaxSize()) {
             if (collections.isNotEmpty()) {
                 LazyRow(
@@ -175,7 +199,7 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(150.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -183,8 +207,7 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
                     items(shown, key = { it.id }) { idea ->
                         Column(
                             Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cs.surfaceContainer)
+                                .paperCard(desk)
                                 .clickable { vm.openIdea(idea.id) }
                                 .testTag("$TAG_IDEA_PREFIX${idea.id}"),
                         ) {
@@ -524,21 +547,50 @@ fun CollageView(
     onView: ((Float, Offset) -> Unit)? = null,
     /** View mode: nothing moves; tapping an item opens it large. */
     onOpen: ((CollageItem) -> Unit)? = null,
+    /** Pen mode: one finger draws a mark like [pen] (or rubs marks out when [erasing]); two fingers move the board. */
+    pen: BoardMark? = null,
+    erasing: Boolean = false,
+    onMark: ((BoardMark) -> Unit)? = null,
+    onErase: ((Float, Float, Float) -> Unit)? = null,
 ) {
-    val paper = Color(collage.paper ?: 0xFFF6EFDF)
+    val desk = rememberDesk()
+    val paper = collage.paper?.let { Color(it) } ?: desk.paper
+    val gridKind = collage.grid?.let { DeskGrid.entries.getOrNull(it) } ?: desk.gridKind
+    val gridInk = if (collage.paper == null) desk.grid else gridInkOn(paper)
+    val penning = onMark != null && pen != null
     val editing = onSelect != null && onMove != null
     val viewOnly = onOpen != null
     val currentZoom by rememberUpdatedState(zoom)
     val currentPan by rememberUpdatedState(pan)
+    val currentPen by rememberUpdatedState(pen)
+    val currentErasing by rememberUpdatedState(erasing)
+    val currentOnMark by rememberUpdatedState(onMark)
+    val currentOnErase by rememberUpdatedState(onErase)
+    /** The pen line being drawn, in screen px. */
+    val live = remember { mutableStateListOf<Offset>() }
+    /** The board's width in px, for the gesture handler. */
+    val boardPxRef = remember { floatArrayOf(1f) }
     BoxWithConstraints(
         modifier
             .clipToBounds()
-            .background(paper)
+            .drawBehind {
+                drawRect(paper)
+                if (desk.grain) drawGrain()
+            }
             .then(
-                if (onSelect != null) Modifier.pointerInput(Unit) {
+                if (onSelect != null) Modifier.pointerInput(penning) {
                     // The paper: tap clears the pick, one finger pans, two fingers zoom.
+                    // With the pen out, one finger draws instead.
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        if (penning) {
+                            penGesture(down.position, live, boardPxRef, { currentZoom }, { currentPan }, { currentPen }, { currentErasing },
+                                onStart = onGestureStart,
+                                onMark = { currentOnMark?.invoke(it) },
+                                onErase = { x, y, r -> currentOnErase?.invoke(x, y, r) },
+                                onView = { z, p -> onView?.invoke(z, p) })
+                            return@awaitEachGesture
+                        }
                         var moved = false
                         while (true) {
                             val event = awaitPointerEvent()
@@ -561,14 +613,19 @@ fun CollageView(
             ),
     ) {
         val boardPx = with(LocalDensity.current) { maxWidth.toPx() }
+        boardPxRef[0] = boardPx
         val board = maxWidth
         val slots = remember(collage) { Board.mosaicSlots(collage) }
         // A thumbnail fits everything; the editor uses its own zoom and pan.
-        val (viewZoom, viewPan) = if (editing || viewOnly) zoom to pan else {
+        val (viewZoom, viewPan) = if (editing || viewOnly || penning) zoom to pan else {
             val b = remember(collage) { Board.bounds(collage) }
             val aspect = with(LocalDensity.current) { maxHeight.toPx() } / boardPx
             val z = minOf(1f / b.w, aspect / b.h)
             z to Offset(-b.x * z * boardPx, -b.y * z * boardPx)
+        }
+        // The grid is printed on the board, so it moves and scales with it.
+        Canvas(Modifier.matchParentSize()) {
+            drawDeskGrid(gridKind, gridInk, boardPx * viewZoom / BOARD_CELLS, viewPan)
         }
         Box(
             Modifier.matchParentSize().graphicsLayer {
@@ -592,7 +649,7 @@ fun CollageView(
                         .width(board * w)
                         .then(
                             if (viewOnly) Modifier.pointerInput(item.id) { detectTapGestures { onOpen!!(latest) } }
-                            else if (editing) Modifier.pointerInput(item.id, boardPx, slot != null) {
+                            else if (editing && !penning) Modifier.pointerInput(item.id, boardPx, slot != null) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown()
                                     onSelect!!(latest.id)
@@ -628,12 +685,20 @@ fun CollageView(
                             } else Modifier
                         )
                         .rotate(if (slot != null) 0f else item.rot)
+                        // Paper things cast a soft shadow on the board (not inside thumbnails of thumbnails).
+                        .then(if (depth == 0) Modifier.shadow(if (item.kind == CollageKind.TEXT) 3.dp else 2.dp, RectangleShape, clip = false) else Modifier)
                         .then(if (isSelected) Modifier.border(2.dp / viewZoom.coerceAtLeast(0.2f), MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp)) else Modifier)
                         .testTag("collage-item-${item.id}"),
                 ) {
-                    CollageItemContent(item, ideas, designs, board, depth, tile = slot?.let { it.h / it.w })
+                    CollageItemContent(item, ideas, designs, board, depth, tile = slot?.let { it.h / it.w }, oldPrint = collage.oldPrint, grain = desk.grain)
                 }
             } }
+            // Pen marks over the pictures, like red pencil on a printout.
+            if (collage.marks.isNotEmpty()) {
+                Canvas(Modifier.matchParentSize()) {
+                    collage.marks.forEach { drawBoardMark(it, boardPx) }
+                }
+            }
             // Red yarn over everything, pinned at the top of each item, sagging a little.
             if (collage.links.isNotEmpty()) {
                 Canvas(Modifier.matchParentSize()) {
@@ -665,25 +730,117 @@ fun CollageView(
                 }
             }
         }
+        if (penning && live.size > 1) {
+            val m = pen!!
+            Canvas(Modifier.matchParentSize()) {
+                val path = smoothPath(live)
+                drawPath(path, Color(m.color), style = Stroke((m.width * boardPx / 360f * zoom).coerceAtLeast(1f), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
     }
 }
 
+/** A smooth line through [pts] (mid-point quadratics), for finger-drawn pen marks. */
+private fun smoothPath(pts: List<Offset>): androidx.compose.ui.graphics.Path = androidx.compose.ui.graphics.Path().apply {
+    if (pts.isEmpty()) return@apply
+    moveTo(pts[0].x, pts[0].y)
+    if (pts.size > 2) {
+        for (i in 1 until pts.size - 1) {
+            val mid = (pts[i] + pts[i + 1]) / 2f
+            quadraticTo(pts[i].x, pts[i].y, mid.x, mid.y)
+        }
+    }
+    lineTo(pts.last().x, pts.last().y)
+}
+
+/** Draws a pen mark on a board [boardPx] wide, with its arrow head if it has one. */
+private fun DrawScope.drawBoardMark(m: BoardMark, boardPx: Float) {
+    val pts = m.points.chunked(2).mapNotNull { if (it.size == 2) Offset(it[0] * boardPx, it[1] * boardPx) else null }
+    if (pts.size < 2) return
+    val w = (m.width * boardPx / 360f).coerceAtLeast(0.5f)
+    val style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    drawPath(smoothPath(pts), Color(m.color), style = style)
+    if (m.arrow) {
+        val head = Board.arrowHead(m.points, m.width / 360f * 5f + 0.014f) ?: return
+        val p = androidx.compose.ui.graphics.Path().apply {
+            moveTo(head[0] * boardPx, head[1] * boardPx)
+            lineTo(head[2] * boardPx, head[3] * boardPx)
+            lineTo(head[4] * boardPx, head[5] * boardPx)
+        }
+        drawPath(p, Color(m.color), style = style)
+    }
+}
+
+/**
+ * One touch on the board with the pen out: one finger draws a line (or rubs marks out), and a
+ * second finger turns it into a pan/zoom instead (the half-drawn line is dropped).
+ */
+private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.penGesture(
+    start: Offset,
+    live: MutableList<Offset>,
+    boardPxRef: FloatArray,
+    zoom: () -> Float,
+    pan: () -> Offset,
+    pen: () -> BoardMark?,
+    erasing: () -> Boolean,
+    onStart: () -> Unit,
+    onMark: (BoardMark) -> Unit,
+    onErase: (Float, Float, Float) -> Unit,
+    onView: (Float, Offset) -> Unit,
+) {
+    fun board(p: Offset): Pt {
+        val bp = boardPxRef[0].coerceAtLeast(1f)
+        return Pt((p.x - pan().x) / zoom() / bp, (p.y - pan().y) / zoom() / bp)
+    }
+    val rubbing = erasing()
+    fun rub(p: Offset) {
+        val b = board(p)
+        onErase(b.x, b.y, 16.dp.toPx() / zoom() / boardPxRef[0].coerceAtLeast(1f))
+    }
+    var drawing = true
+    live.clear()
+    if (rubbing) { onStart(); rub(start) } else live.add(start)
+    while (true) {
+        val event = awaitPointerEvent()
+        val pressed = event.changes.filter { it.pressed }
+        if (pressed.isEmpty()) break
+        if (pressed.size > 1) {
+            if (drawing) { drawing = false; live.clear() }
+            val z = zoom()
+            val newZoom = (z * event.calculateZoom()).coerceIn(0.15f, 4f)
+            val centroid = event.calculateCentroid()
+            val k = newZoom / z
+            onView(newZoom, centroid - (centroid - pan()) * k + event.calculatePan())
+        } else if (drawing) {
+            val p = pressed.first().position
+            if (rubbing) rub(p) else live.add(p)
+        }
+        event.changes.forEach { it.consume() }
+    }
+    val template = pen()
+    if (drawing && !rubbing && template != null) {
+        Board.penMark(live.map(::board), template.color, template.width, template.arrow)?.let(onMark)
+    }
+    live.clear()
+}
+
 @Composable
-private fun CollageItemContent(item: CollageItem, ideas: List<Idea>, designs: List<Design>, board: Dp, depth: Int, tile: Float? = null) {
+private fun CollageItemContent(item: CollageItem, ideas: List<Idea>, designs: List<Design>, board: Dp, depth: Int, tile: Float? = null, oldPrint: Boolean = false, grain: Boolean = true) {
+    val tone = if (oldPrint) OLD_PRINT else null
     when (item.kind) {
         CollageKind.PHOTO -> {
             val bitmap = rememberStoredImage(item.ref)
             if (tile != null) {
                 // A mosaic tile: cropped to the grid's shape.
                 if (bitmap != null) {
-                    androidx.compose.foundation.Image(bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(1f / tile))
+                    androidx.compose.foundation.Image(bitmap, null, contentScale = ContentScale.Crop, colorFilter = tone, modifier = Modifier.fillMaxWidth().aspectRatio(1f / tile))
                 } else {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f / tile).background(Color.Black.copy(alpha = 0.08f)))
                 }
             } else if (bitmap != null && item.pins.isNotEmpty()) {
                 Box {
                     androidx.compose.foundation.Image(
-                        bitmap, null, contentScale = ContentScale.FillWidth,
+                        bitmap, null, contentScale = ContentScale.FillWidth, colorFilter = tone,
                         modifier = Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)),
                     )
                     // Pinned spots show as small red dots on the board.
@@ -697,7 +854,7 @@ private fun CollageItemContent(item: CollageItem, ideas: List<Idea>, designs: Li
                 }
             } else if (bitmap != null) {
                 androidx.compose.foundation.Image(
-                    bitmap, null, contentScale = ContentScale.FillWidth,
+                    bitmap, null, contentScale = ContentScale.FillWidth, colorFilter = tone,
                     modifier = Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)),
                 )
             } else {
@@ -729,7 +886,11 @@ private fun CollageItemContent(item: CollageItem, ideas: List<Idea>, designs: Li
             val ink = if (item.color == 0xFF1E2A47) Color(0xFFF4F1EA) else Color(0xFF2B2B2B)
             // Sticky notes are square-ish and their text grows with them.
             val k = (item.w / 0.3f).coerceIn(0.6f, 4f)
-            Box(Modifier.fillMaxWidth().heightIn(min = board * item.w * 0.8f).background(bg).padding(board * 0.02f * k)) {
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = board * item.w * 0.8f).background(bg)
+                    .then(if (grain) Modifier.drawBehind { drawGrain(0.9f) } else Modifier)
+                    .padding(board * 0.02f * k),
+            ) {
                 Text(item.text.ifBlank { "Note" }, color = ink, fontSize = (board.value * 0.04f * k).coerceAtLeast(4f).sp, lineHeight = (board.value * 0.05f * k).coerceAtLeast(5f).sp)
             }
         }
@@ -754,6 +915,12 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
     /** View mode: nothing moves, and a tap opens a photo, note, sketch or design large. */
     var viewMode by rememberSaveable { mutableStateOf(false) }
     var opened by remember { mutableStateOf<CollageItem?>(null) }
+    /** The pen: one finger draws on the board (two fingers still move it). */
+    var penOn by rememberSaveable { mutableStateOf(false) }
+    var penColour by rememberSaveable { mutableStateOf(BOARD_PEN_COLOURS[0]) }
+    var penWidth by rememberSaveable { mutableStateOf(BOARD_PEN_SIZES[1].second) }
+    var penArrow by rememberSaveable { mutableStateOf(false) }
+    var penRub by rememberSaveable { mutableStateOf(false) }
     var zoom by remember(draft.idea.id) { mutableStateOf(1f) }
     var pan by remember(draft.idea.id) { mutableStateOf(Offset.Zero) }
     val collage = draft.collage
@@ -813,11 +980,23 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
                         pan = pan,
                         onView = { z, p -> zoom = z; pan = p },
                         onOpen = if (viewMode) { it -> opened = it } else null,
+                        pen = if (penOn && !viewMode) BoardMark(emptyList(), penColour, penWidth, penArrow) else null,
+                        erasing = penRub,
+                        onMark = if (penOn && !viewMode) { m -> vm.changeCollage { it.copy(marks = it.marks + m) } } else null,
+                        onErase = { x, y, r -> vm.changeCollage(record = false) { Board.eraseMarks(it, x, y, r) } },
                     )
                 }
                 Row(Modifier.align(Alignment.TopEnd).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (tyingFrom != null) {
                         BoardChip("Tap what to tie it to · Cancel", YARN, Color.White, "collage-tying") { tyingFrom = null }
+                    }
+                    if (penOn && !viewMode) {
+                        BoardChip(
+                            if (penRub) "Rubbing out · Done" else "Pen · two fingers move · Done",
+                            Color(penColour).takeIf { penColour != 0xFFFFFFFF && !penRub } ?: cs.inverseSurface,
+                            if (penColour != 0xFFFFFFFF && !penRub) Color.White else cs.inverseOnSurface,
+                            "collage-pen-done",
+                        ) { penOn = false }
                     }
                     if (zoom != 1f || pan != Offset.Zero) {
                         BoardChip("${(zoom * 100).roundToInt()}% · Back to start", cs.inverseSurface, cs.inverseOnSurface, "collage-view-reset") { zoom = 1f; pan = Offset.Zero }
@@ -834,6 +1013,29 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
                         LabeledTool(Icons.Filled.Edit, "Back to editing", "collage-edit-mode") { viewMode = false }
                     }
                 } else {
+                // The pen: red pencil for circling and pointing at things.
+                ToolGroup(cs.errorContainer, cs.onErrorContainer) {
+                    ToolPopup(
+                        Icons.Filled.Draw, "Pen", "collage-pen", selected = penOn, accent = Color(penColour),
+                        onSelect = { penOn = true; selected = null; tyingFrom = null },
+                    ) { close ->
+                        PopupSection("Ink") {
+                            ColourDots(BOARD_PEN_COLOURS, penColour, "pen-colour") { penColour = it; penRub = false }
+                        }
+                        PopupSection("Size") {
+                            SizeDots(BOARD_PEN_SIZES, penWidth, Color(penColour), "pen-size") { penWidth = it; penRub = false }
+                        }
+                        ToggleRow("Arrow head", "Each line ends in an arrow, to point at a detail", penArrow, "pen-arrow") { penArrow = it; penRub = false }
+                        ToggleRow("Rub out", "Drag over marks to remove them", penRub, "pen-rub") { penRub = it }
+                        ActionRow(Icons.AutoMirrored.Filled.Undo, "Remove last mark", "pen-last", enabled = collage.marks.isNotEmpty()) {
+                            vm.changeCollage { it.copy(marks = it.marks.dropLast(1)) }
+                        }
+                        ActionRow(Icons.Filled.Delete, "Clear all marks", "pen-clear", enabled = collage.marks.isNotEmpty()) {
+                            vm.changeCollage { it.copy(marks = emptyList()) }
+                        }
+                        ActionRow(Icons.Filled.Check, "Done drawing", "pen-done") { close(); penOn = false }
+                    }
+                }
                 // Add things: one popup.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
                     ToolPopup(Icons.Filled.Add, "Add to the board", "collage-add") { close ->
@@ -902,11 +1104,24 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
                 }
                 // The board: paper and the mosaic.
                 ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
-                    ToolPopup(Icons.Filled.Palette, "Board", "collage-paper", accent = Color(collage.paper ?: 0xFFF6EFDF)) { _ ->
-                        PopupSection("Paper") {
-                            ColourDots(BOARD_PAPERS.map { it.second }, collage.paper ?: 0xFFF6EFDF, "board") { c ->
+                    val desk = rememberDesk()
+                    ToolPopup(Icons.Filled.Palette, "Board", "collage-paper", accent = collage.paper?.let { Color(it) } ?: desk.paper) { _ ->
+                        ToggleRow("Desk paper", "Match the Designs desk (tint and grid set from the tab bar)", collage.paper == null, "board-desk") { on ->
+                            vm.changeCollage { it.copy(paper = if (on) null else 0xFFF6EFDF) }
+                        }
+                        PopupSection("Own paper") {
+                            ColourDots(BOARD_PAPERS.map { it.second }, collage.paper, "board") { c ->
                                 vm.changeCollage { it.copy(paper = c) }
                             }
+                        }
+                        PopupSection("Grid") {
+                            val grids = listOf("Desk") + DeskGrid.entries.map { it.label }
+                            ChoiceChips(grids, (collage.grid ?: -1) + 1, "board-grid") { i ->
+                                vm.changeCollage { it.copy(grid = if (i == 0) null else i - 1) }
+                            }
+                        }
+                        ToggleRow("Old print photos", "A warm, faded paper tone on photos", collage.oldPrint, "board-old-print") { on ->
+                            vm.changeCollage { it.copy(oldPrint = on) }
                         }
                     }
                     ToolPopup(Icons.Filled.GridView, "Mosaic", "collage-mosaic", selected = collage.mosaic.on) { _ ->
@@ -934,7 +1149,7 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
                         }
                     }
                     ToolButton(Icons.Filled.Visibility, "View mode: tap to see things large", "collage-view-mode") {
-                        viewMode = true; selected = null; tyingFrom = null
+                        viewMode = true; selected = null; tyingFrom = null; penOn = false
                     }
                     ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "collage-undo", enabled = draft.canUndo) { vm.undo() }
                     ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "collage-redo", enabled = draft.canRedo) { vm.redo() }
@@ -943,7 +1158,7 @@ private fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Lis
             }
             if (collage.isEmpty) {
                 Text(
-                    "Add photos, sketches, designs and sticky notes. Drag the paper to move around, pinch to zoom; drag things with one finger, pinch to resize and turn.",
+                    "Add photos, sketches, designs and sticky notes. Drag the paper to move around, pinch to zoom; drag things with one finger, pinch to resize and turn. The pen circles and points at details.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).navigationBarsPadding(),

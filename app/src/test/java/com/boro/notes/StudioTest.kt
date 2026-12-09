@@ -210,4 +210,37 @@ class StudioTest {
         // Old collages (no yarn, no mosaic) still open.
         assertEquals(1, StudioJson.collage("""{"items":[{"id":"a","kind":"TEXT"}]}""").items.size)
     }
+
+    @Test
+    fun penMarksThinOutDrawArrowsAndRubOut() {
+        val B = com.boro.notes.studio.Board
+        // A slow finger: many points 0.001 apart along a line, kept about every 0.004.
+        val raw = (0..100).map { Pt(0.1f + it * 0.001f, 0.2f) }
+        val mark = B.penMark(raw, 0xFFC62828, 2.5f, arrow = true)!!
+        assertTrue(mark.points.size / 2 in 20..30)
+        assertEquals(0.2f, mark.points[mark.points.size - 2], 1e-5f) // keeps the real end
+        assertNull(B.penMark(listOf(Pt(0f, 0f)), 0, 1f, false))
+
+        // Arrow pointing right: tip at the end, barbs behind it, one above and one below.
+        val head = B.arrowHead(mark.points, 0.03f)!!
+        assertEquals(0.2f, head[2], 1e-5f)
+        assertTrue(head[0] < 0.2f && head[4] < 0.2f)
+        assertTrue((head[1] - 0.2f) * (head[5] - 0.2f) < 0f)
+        assertNull(B.arrowHead(listOf(0.1f, 0.1f), 0.03f))
+
+        val c = Collage(marks = listOf(mark, mark.copy(points = listOf(0.5f, 0.5f, 0.6f, 0.6f))))
+        assertFalse(c.isEmpty)
+        // Rubbing on the line takes only that mark; rubbing far away changes nothing.
+        assertEquals(1, B.eraseMarks(c, 0.15f, 0.201f, 0.005f).marks.size)
+        assertEquals(c, B.eraseMarks(c, 0.9f, 0.9f, 0.005f))
+        // Marks count toward the board's size for thumbnails, and survive saving.
+        val far = Collage(marks = listOf(mark.copy(points = listOf(1.5f, 2f, 1.6f, 2.2f))))
+        assertTrue(B.bounds(far).h >= 2.2f)
+        val styled = c.copy(grid = 2, oldPrint = true)
+        assertEquals(styled, StudioJson.collage(StudioJson.encode(styled)))
+        // Older boards open with the desk's grid and plain photos.
+        val old = StudioJson.collage("""{"items":[{"id":"a","kind":"TEXT"}]}""")
+        assertNull(old.grid)
+        assertFalse(old.oldPrint)
+    }
 }

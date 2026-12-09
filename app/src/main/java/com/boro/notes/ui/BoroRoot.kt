@@ -213,7 +213,7 @@ fun BoroRoot(
                     ) {
                         if (section == Section.NOTES) NotesScreen(notesVm) else JournalScreen(journalVm, wide)
                     }
-                    Section.DESIGNS -> DesignsScreen(designsVm, notesVm, wide, projectsVm, ideasVm)
+                    Section.DESIGNS -> DesignsScreen(designsVm, notesVm, wide, projectsVm, ideasVm, look, onLookChange)
                     Section.TASKS -> TasksScreen(tasksVm, wide)
                     Section.TAROT -> TarotScreen(tarotVm, wide)
                 }

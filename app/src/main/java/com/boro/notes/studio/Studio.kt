@@ -131,6 +131,19 @@ data class Mosaic(
 )
 
 /**
+ * A pen mark drawn on a board (circling something, an arrow to a detail). [points] are x,y pairs
+ * in board units; [width] is dp on a 360 dp wide board, so it scales with the board.
+ */
+@Serializable
+data class BoardMark(
+    val points: List<Float>,
+    val color: Long = 0xFFC62828,
+    val width: Float = 2.5f,
+    /** Ends in an arrow head. */
+    val arrow: Boolean = false,
+)
+
+/**
  * An endless board. Units are board widths: 1.0 is the width of the screen at 100%, and items can
  * sit anywhere (negative or far out), so the board grows as you add to it.
  */
@@ -140,8 +153,14 @@ data class Collage(
     val paper: Long? = null,
     val links: List<CollageLink> = emptyList(),
     val mosaic: Mosaic = Mosaic(),
+    /** Pen marks over the board, oldest first. */
+    val marks: List<BoardMark> = emptyList(),
+    /** Grid on the paper: null follows the desk, otherwise 0 plain, 1 dots, 2 graph. */
+    val grid: Int? = null,
+    /** Photos take a warm old-print tone. */
+    val oldPrint: Boolean = false,
 ) {
-    val isEmpty get() = items.isEmpty()
+    val isEmpty get() = items.isEmpty() && marks.isEmpty()
 }
 
 /** A tile in the mosaic, in board units. */
@@ -189,6 +208,78 @@ object Board {
     fun remove(c: Collage, id: String): Collage =
         c.copy(items = c.items.filter { it.id != id }, links = c.links.filter { it.from != id && it.to != id })
 
+    /**
+     * A finished pen stroke: points closer than [minGap] (board units) to the last kept one are
+     * dropped, so a slow finger doesn't store hundreds of points. Null if it's too short to keep.
+     */
+    fun penMark(raw: List<Pt>, color: Long, width: Float, arrow: Boolean, minGap: Float = 0.004f): BoardMark? {
+        if (raw.size < 2) return null
+        val kept = ArrayList<Pt>()
+        raw.forEach { p -> if (kept.isEmpty() || hypot(p.x - kept.last().x, p.y - kept.last().y) >= minGap) kept += p }
+        if (kept.last() != raw.last()) kept += raw.last()
+        if (kept.size < 2) return null
+        return BoardMark(kept.flatMap { listOf(it.x, it.y) }, color, width, arrow)
+    }
+
+    /**
+     * The two barbs of an arrow head at the end of [points] (x,y pairs), [size] long: returns
+     * left barb end, tip, right barb end as x,y pairs, or null for a mark with no length. The
+     * direction comes from a point about [size] back, so a wobbly finger end doesn't skew it.
+     */
+    fun arrowHead(points: List<Float>, size: Float): List<Float>? {
+        if (points.size < 4) return null
+        val tx = points[points.size - 2]
+        val ty = points[points.size - 1]
+        var i = points.size - 4
+        var bx = points[i]
+        var by = points[i + 1]
+        while (i >= 0) {
+            bx = points[i]; by = points[i + 1]
+            if (hypot(tx - bx, ty - by) >= size) break
+            i -= 2
+        }
+        val len = hypot(tx - bx, ty - by)
+        if (len < 1e-6f) return null
+        val ux = (tx - bx) / len
+        val uy = (ty - by) / len
+        val a = 28.0 * PI / 180.0
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        // Rotate the backward direction by ±a.
+        val lx = -ux * c - (-uy) * s
+        val ly = -ux * s + (-uy) * c
+        val rx = -ux * c + (-uy) * s
+        val ry = ux * s + (-uy) * c
+        return listOf(tx + lx * size, ty + ly * size, tx, ty, tx + rx * size, ty + ry * size)
+    }
+
+    /** Rubs out every pen mark that passes within [r] of ([x], [y]). */
+    fun eraseMarks(c: Collage, x: Float, y: Float, r: Float): Collage {
+        val left = c.marks.filterNot { m ->
+            val pts = m.points
+            var hit = false
+            var i = 0
+            while (!hit && i + 1 < pts.size) {
+                if (i + 3 < pts.size) {
+                    hit = segDist(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) <= r
+                } else if (i == 0) {
+                    hit = hypot(x - pts[0], y - pts[1]) <= r
+                }
+                i += 2
+            }
+            hit
+        }
+        return if (left.size == c.marks.size) c else c.copy(marks = left)
+    }
+
+    private fun segDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax
+        val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 == 0f) 0f else (((px - ax) * dx + (py - ay) * dy) / l2).coerceIn(0f, 1f)
+        return hypot(px - (ax + t * dx), py - (ay + t * dy))
+    }
+
     /** The area everything covers (at least the first screen), for fitting a thumbnail. Heights are guessed as square. */
     fun bounds(c: Collage): Slot {
         val slots = mosaicSlots(c)
@@ -197,6 +288,14 @@ object Board {
             val s = slots[item.id] ?: Slot(item.x, item.y, item.w, item.w)
             minX = minOf(minX, s.x); minY = minOf(minY, s.y)
             maxX = maxOf(maxX, s.x + s.w); maxY = maxOf(maxY, s.y + s.h)
+        }
+        c.marks.forEach { m ->
+            m.points.chunked(2).forEach { p ->
+                if (p.size == 2) {
+                    minX = minOf(minX, p[0]); maxX = maxOf(maxX, p[0])
+                    minY = minOf(minY, p[1]); maxY = maxOf(maxY, p[1])
+                }
+            }
         }
         return Slot(minX, minY, maxX - minX, maxY - minY)
     }

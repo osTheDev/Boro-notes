@@ -167,7 +167,7 @@ fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
@@ -220,14 +220,19 @@ private fun ProjectsHeader(title: String, count: Int, icon: androidx.compose.ui.
 @Composable
 private fun ProjectCard(p: Project, cover: String?, shelf: Boolean, onOpen: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val desk = rememberDesk()
     Column(
         Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(cs.surfaceContainer)
+            .paperCard(desk)
             .clickable(onClick = onOpen)
             .testTag("$TAG_PROJECT_PREFIX${p.id}"),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(if (shelf) 1f else 4f / 3f).background(cs.surfaceVariant), contentAlignment = Alignment.Center) {
+        // The cover sits on the card like a print with a white margin.
+        Box(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp).aspectRatio(if (shelf) 1f else 4f / 3f)
+                .background(if (desk.dark) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.05f)),
+            contentAlignment = Alignment.Center,
+        ) {
             if (cover != null) StoredImage(cover, Modifier.fillMaxSize())
             else Icon(Icons.Filled.Checkroom, null, tint = cs.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(40.dp))
         }

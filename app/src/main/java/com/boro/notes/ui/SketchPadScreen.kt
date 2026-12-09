@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -158,7 +159,7 @@ fun SketchPadScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<Stri
         Column(Modifier.fillMaxSize()) {
             IdeaHeader(draft, vm, collections, what = "sketch")
             BoxWithConstraints(
-                Modifier.weight(1f).fillMaxWidth().clipToBounds().background(cs.surfaceContainerHighest.copy(alpha = 0.5f)),
+                Modifier.weight(1f).fillMaxWidth().clipToBounds().deskPaper(rememberDesk()),
             ) {
                 val dens = LocalDensity.current
                 val padW = minOf(maxWidth - 16.dp, (maxHeight - 16.dp) * (pad.padW / pad.padH))
@@ -263,8 +264,10 @@ fun SketchPadScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<Stri
                                 translationX = pan.x
                                 translationY = pan.y
                             }
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(if (movingPhoto) 2.dp else 1.dp, if (movingPhoto) cs.primary else cs.outlineVariant, RoundedCornerShape(6.dp)),
+                            // A sheet lying on the desk.
+                            .shadow(5.dp, RoundedCornerShape(3.dp), clip = false)
+                            .clip(RoundedCornerShape(3.dp))
+                            .then(if (movingPhoto) Modifier.border(2.dp, cs.primary, RoundedCornerShape(3.dp)) else Modifier),
                     ) { unit ->
                         if (mirror) {
                             drawLine(

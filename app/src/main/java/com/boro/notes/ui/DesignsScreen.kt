@@ -79,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Texture
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,6 +137,24 @@ fun DesignsScreen(
     wide: Boolean,
     projectsVm: ProjectsViewModel,
     ideasVm: IdeasViewModel,
+    look: com.boro.notes.ui.theme.LookSettings = com.boro.notes.ui.theme.LookSettings(),
+    onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit = {},
+) {
+    // Everything in Designs sits on the desk paper picked here (or on Home).
+    androidx.compose.runtime.CompositionLocalProvider(LocalLook provides look) {
+        DesignsContent(designsVm, notesVm, wide, projectsVm, ideasVm, look, onLookChange)
+    }
+}
+
+@Composable
+private fun DesignsContent(
+    designsVm: DesignsViewModel,
+    notesVm: NotesViewModel,
+    wide: Boolean,
+    projectsVm: ProjectsViewModel,
+    ideasVm: IdeasViewModel,
+    look: com.boro.notes.ui.theme.LookSettings,
+    onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit,
 ) {
     val sketch by designsVm.sketch.collectAsStateWithLifecycle()
     val garment by designsVm.garment.collectAsStateWithLifecycle()
@@ -179,8 +198,8 @@ fun DesignsScreen(
                 onOpenIdea = ideasVm::openIdea,
             )
         }
-        else -> Column(Modifier.fillMaxSize()) {
-            StudioTabs(tab) { tab = it }
+        else -> Column(Modifier.fillMaxSize().deskPaper(rememberDesk())) {
+            StudioTabs(tab, look, onLookChange) { tab = it }
             when (tab) {
                 StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f))
                 StudioTab.PATTERN -> PatternComingSoon(Modifier.weight(1f))
@@ -193,11 +212,27 @@ fun DesignsScreen(
 
 /** The Designs hub's tabs, in the same strip every hub uses. */
 @Composable
-private fun StudioTabs(tab: StudioTab, onPick: (StudioTab) -> Unit) {
+private fun StudioTabs(
+    tab: StudioTab,
+    look: com.boro.notes.ui.theme.LookSettings,
+    onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit,
+    onPick: (StudioTab) -> Unit,
+) {
+    val desk = rememberDesk()
     HubTabs(
         tabs = StudioTab.entries.map { HubTab(it.label, it.icon, "studio-tab-${it.name}") },
         selected = tab.ordinal,
         onPick = { onPick(StudioTab.entries[it]) },
+        trailing = {
+            // The desk paper for all of Designs: tint, grid and grain, right in the tab bar.
+            Box(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides desk.onCard) {
+                    ToolPopup(Icons.Filled.Texture, "Desk paper", "studio-desk", accent = desk.paper) { _ ->
+                        DeskSettings(look, onLookChange)
+                    }
+                }
+            }
+        },
     )
 }
 
@@ -222,13 +257,14 @@ private fun PatternComingSoon(modifier: Modifier) {
 private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
     val all by vm.all.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
+    val desk = rememberDesk()
     Box(modifier.fillMaxSize().testTag(TAG_DESIGN_LIST)) {
         if (all.isEmpty()) {
             EmptyDesigns(Modifier.fillMaxSize())
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
@@ -236,12 +272,11 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
                 gridItems(all, key = { it.id }) { design ->
                     Column(
                         Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.surfaceContainer)
+                            .paperCard(desk)
                             .clickable { vm.open(design.id) }
                             .testTag("$TAG_DESIGN_PREFIX${design.id}"),
                     ) {
-                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f))
+                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f), background = Color.Transparent)
                         Text(
                             design.name.ifBlank { "Untitled design" },
                             style = MaterialTheme.typography.titleSmall,

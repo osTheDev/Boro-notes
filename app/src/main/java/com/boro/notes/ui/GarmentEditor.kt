@@ -512,7 +512,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     modifier = Modifier.weight(1f).padding(start = 4.dp).clickable { selectedId = null }.testTag("garment-selected"),
                 )
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(cs.surfaceContainerLowest)) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().deskPaper(rememberDesk())) {
                 val dens = LocalDensity.current
                 val wPx = with(dens) { maxWidth.toPx() }
                 val hPx = with(dens) { maxHeight.toPx() }
