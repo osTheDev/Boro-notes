@@ -340,4 +340,36 @@ class StudioTest {
         assertEquals(cropped, StudioJson.collage(StudioJson.encode(cropped)))
         assertTrue(cropped.items.first().cropped)
     }
+
+    @Test
+    fun cropInPlaceKeepsThePhotoStill() {
+        val B = com.boro.notes.studio.Board
+        // A 2:1 photo, 0.4 wide at (0.1, 0.2): full height 0.2.
+        val photo = CollageItem("p", CollageKind.PHOTO, x = 0.1f, y = 0.2f, w = 0.4f)
+        // Pull the top-left corner in by 0.1 across and 0.05 down.
+        val c1 = B.dragCrop(photo, 2f, 0, 0.1f, 0.05f)
+        assertEquals(0.25f, c1.cropL, 1e-4f)
+        assertEquals(0.25f, c1.cropT, 1e-4f)
+        assertEquals(0.2f, c1.x, 1e-4f)
+        assertEquals(0.25f, c1.y, 1e-4f)
+        assertEquals(0.3f, c1.w, 1e-4f)
+        // Sliding inside moves the photo under the frame: the frame stays, the crop shifts.
+        val slid = B.dragCrop(c1, 2f, 4, 0.04f, 0f)
+        assertEquals(c1.x, slid.x, 1e-6f)
+        assertEquals(0.15f, slid.cropL, 1e-4f)
+        // It can't slide past the photo's edge.
+        assertEquals(0f, B.dragCrop(c1, 2f, 4, 1f, 0f).cropL, 1e-4f)
+        // A square crop, then back to the whole photo where it started.
+        val sq = B.cropShape(c1, 2f, 1f)
+        assertEquals(0.5f, sq.cropR - sq.cropL, 1e-4f)
+        assertEquals(1f, sq.cropB - sq.cropT, 1e-4f)
+        val whole = B.cropShape(sq, 2f, null)
+        assertEquals(photo.x, whole.x, 1e-4f)
+        assertEquals(photo.y, whole.y, 1e-4f)
+        assertEquals(photo.w, whole.w, 1e-4f)
+        // Handles: corners within reach, inside is 4, outside null.
+        assertEquals(2, B.cropHandleAt(photo, 0.2f, 0.5f, 0.4f, 0.02f))
+        assertEquals(4, B.cropHandleAt(photo, 0.2f, 0.3f, 0.3f, 0.02f))
+        assertNull(B.cropHandleAt(photo, 0.2f, 0.9f, 0.9f, 0.02f))
+    }
 }

@@ -211,6 +211,10 @@ class BoardInput(
     val onMark: (BoardMark) -> Unit,
     val onRub: (Float, Float, Float) -> Unit,
     val onTie: (String, String) -> Unit,
+    /** The photo being cropped in place, its width / height, and where crop changes go. */
+    val cropId: String? = null,
+    val cropAspect: Float = 1f,
+    val onCrop: (CollageItem) -> Unit = {},
 )
 
 /**
@@ -299,7 +303,10 @@ fun CollageView(
                         .then(if (isPicked) Modifier.border(2.dp / viewZoom.coerceAtLeast(0.2f), primary, RoundedCornerShape(4.dp)) else Modifier)
                         .testTag("collage-item-${item.id}"),
                 ) {
-                    CollageItemContent(item, ideas, designs, board, depth, tile = slot?.let { it.h / it.w }, oldPrint = collage.oldPrint, grain = desk.grain)
+                    CollageItemContent(
+                        item, ideas, designs, board, depth, tile = slot?.let { it.h / it.w }, oldPrint = collage.oldPrint, grain = desk.grain,
+                        cropEdit = if (input?.cropId == item.id && slot == null) 1f / viewZoom.coerceAtLeast(0.1f) else null,
+                    )
                 }
             } }
             if (collage.marks.isNotEmpty() || collage.links.isNotEmpty()) {
@@ -379,6 +386,31 @@ private suspend fun AwaitPointerEventScope.boardGesture(
     val bp = boardPxRef[0]
     val c0 = collage()
     val at = toBoard(start, first, bp)
+    // Cropping in place: a corner moves the frame's edge, inside slides the photo under it.
+    val cropItem = first.cropId?.let { id -> c0.items.firstOrNull { it.id == id } }
+    if (cropItem != null && !first.viewOnly) {
+        val h = first.heights[cropItem.id] ?: cropItem.w
+        val handle = Board.cropHandleAt(cropItem, h, at.x, at.y, reach(first, bp, 24f))
+        if (handle != null) {
+            var started = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.isEmpty() || pressed.size > 1) break
+                val ch = pressed.first()
+                val d = ch.position - ch.previousPosition
+                if (d != Offset.Zero) {
+                    val inp = input() ?: break
+                    if (!started) { started = true; inp.onGestureStart() }
+                    val cur = collage().items.firstOrNull { it.id == cropItem.id } ?: break
+                    val (lx, ly) = Board.localMove(cur, d.x / inp.zoom / bp, d.y / inp.zoom / bp)
+                    inp.onCrop(Board.dragCrop(cur, inp.cropAspect, handle, lx, ly))
+                }
+                event.changes.forEach { it.consume() }
+            }
+            return
+        }
+    }
     val under = hit(c0, first, bp, at)
     val pick = first.pick
     // Grab the picked thing only if the finger lands on it.
@@ -634,6 +666,8 @@ private fun DrawScope.drawPushPin(c: Offset, r: Float) {
 private fun CollageItemContent(
     item: CollageItem, ideas: List<Idea>, designs: List<Design>, board: Dp, depth: Int,
     tile: Float? = null, oldPrint: Boolean = false, grain: Boolean = true,
+    /** Cropping in place: the whole photo shows faded around the frame, with corner handles (sized by this, 1 / zoom). */
+    cropEdit: Float? = null,
 ) {
     val tone = if (oldPrint) OLD_PRINT else null
     when (item.kind) {
@@ -642,7 +676,32 @@ private fun CollageItemContent(
             when {
                 bitmap == null -> Box(Modifier.fillMaxWidth().aspectRatio(tile?.let { 1f / it } ?: 1f).background(Color.Black.copy(alpha = 0.08f)))
                 else -> Box {
+                    if (cropEdit != null) {
+                        // The rest of the photo, faded, where it sits on the board.
+                        Canvas(Modifier.matchParentSize()) {
+                            val fw = size.width / (item.cropR - item.cropL).coerceAtLeast(0.01f)
+                            val fh = size.height / (item.cropB - item.cropT).coerceAtLeast(0.01f)
+                            drawImage(
+                                bitmap, dstOffset = IntOffset((-item.cropL * fw).roundToInt(), (-item.cropT * fh).roundToInt()),
+                                dstSize = IntSize(fw.roundToInt(), fh.roundToInt()), alpha = 0.35f, colorFilter = tone,
+                            )
+                        }
+                    }
                     CroppedPhoto(bitmap, item, tone, aspect = tile?.let { 1f / it })
+                    if (cropEdit != null) {
+                        Canvas(Modifier.matchParentSize()) {
+                            val k = cropEdit
+                            drawRect(Color.White, style = Stroke(2.dp.toPx() * k))
+                            for (i in 1..2) {
+                                drawLine(Color.White.copy(alpha = 0.5f), Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), 1.dp.toPx() * k)
+                                drawLine(Color.White.copy(alpha = 0.5f), Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), 1.dp.toPx() * k)
+                            }
+                            listOf(Offset.Zero, Offset(size.width, 0f), Offset(size.width, size.height), Offset(0f, size.height)).forEach { c ->
+                                drawCircle(Color.Black.copy(alpha = 0.3f), 11.dp.toPx() * k, c + Offset(1.dp.toPx() * k, 1.5.dp.toPx() * k))
+                                drawCircle(Color.White, 10.dp.toPx() * k, c)
+                            }
+                        }
+                    }
                     if (item.pins.isNotEmpty() && tile == null) {
                         // Pinned spots show as small red dots on the board.
                         Canvas(Modifier.matchParentSize()) {
@@ -782,7 +841,8 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
     var picking by remember { mutableStateOf<IdeaKind?>(null) }
     var pickingDesign by remember { mutableStateOf(false) }
     var noteEditing by remember { mutableStateOf<CollageItem?>(null) }
-    var cropping by remember { mutableStateOf<CollageItem?>(null) }
+    /** The photo being cropped in place on the board. */
+    var cropId by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<CollageItem?>(null) }
     var pendingPhotos by remember { mutableStateOf<List<String>>(emptyList()) }
     var zoom by remember(draft.idea.id) { mutableStateOf(1f) }
@@ -798,6 +858,9 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
         null -> null
     }
     val pickedItem = (livePick as? BoardPick.Item)?.let { p -> collage.items.firstOrNull { it.id == p.id } }
+    val cropItem = pickedItem?.takeIf { it.id == cropId && it.kind == CollageKind.PHOTO && !(it.inMosaic && collage.mosaic.on) }
+    val cropBitmap = rememberStoredImage(cropItem?.ref)
+    val cropAspect = cropBitmap?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 1f
     /** The board's size on screen in px (width, height), so new things land in view. */
     val viewPx = remember { floatArrayOf(1f, 1f) }
 
@@ -849,7 +912,7 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
                             zoom = zoom, pan = pan, pick = livePick, tool = tool, ink = ink, width = penWidth, straighten = straighten,
                             viewOnly = viewMode, heights = heights,
                             onView = { z, p -> zoom = z; pan = p },
-                            onPick = { pick = it; if (it != null) addOpen = false },
+                            onPick = { pick = it; cropId = null; if (it != null) addOpen = false },
                             onOpen = { opened = it },
                             onGestureStart = vm::checkpoint,
                             onMoveItem = { vm.updateItem(it) },
@@ -862,6 +925,9 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
                             onMark = { m -> vm.changeCollage { it.copy(marks = it.marks + m) } },
                             onRub = { x, y, r -> vm.changeCollage(record = false) { Board.rub(it, x, y, r) } },
                             onTie = { a, b -> vm.changeCollage { Board.toggleLink(it, a, b) } },
+                            cropId = cropItem?.id,
+                            cropAspect = cropAspect,
+                            onCrop = { vm.updateItem(it) },
                         ),
                     )
                 }
@@ -872,12 +938,14 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
                         tool == BoardTool.ARROW -> "Arrow · two fingers move · Done"
                         tool == BoardTool.YARN -> "Drag from one thing to another · Done"
                         tool == BoardTool.ERASER -> "Rub out pen, arrows, yarn · Done"
+                        cropItem != null -> "Crop · drag corners, slide the photo · Done"
                         livePick is BoardPick.Mark -> "Drag to move it"
                         else -> null
                     }
                     if (hint != null) {
                         BoardChip(hint, if (tool == BoardTool.NONE) cs.inverseSurface else YARN, if (tool == BoardTool.NONE) cs.inverseOnSurface else Color.White, "collage-tool-done") {
                             tool = BoardTool.NONE
+                            cropId = null
                         }
                     }
                     BoardChip("${(zoom * 100).roundToInt()}% · Fit", cs.inverseSurface.copy(alpha = 0.85f), cs.inverseOnSurface, "collage-view-reset") { fit() }
@@ -927,11 +995,21 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
                     // What's picked: its own small tools.
                     if (livePick != null) {
                         ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
-                            PickTools(
-                                livePick, pickedItem, collage, vm,
-                                onCrop = { cropping = it }, onNote = { noteEditing = it }, onOpen = { opened = it },
-                                onDone = { pick = null },
-                            )
+                            if (cropItem != null) {
+                                // Crop shapes, then Done.
+                                listOf("Free" to null, "Square" to 1f, "4:3" to 4f / 3f, "3:4" to 3f / 4f).forEach { (label, ratio) ->
+                                    AddSquare(Icons.Filled.Crop, label, "crop-${label.replace(":", "x").lowercase()}") {
+                                        vm.updateItem(Board.cropShape(cropItem, cropAspect, ratio), record = true)
+                                    }
+                                }
+                                ToolButton(Icons.Filled.Check, "Done cropping", "crop-done") { cropId = null }
+                            } else {
+                                PickTools(
+                                    livePick, pickedItem, collage, vm,
+                                    onCrop = { cropId = it.id; tool = BoardTool.NONE }, onNote = { noteEditing = it }, onOpen = { opened = it },
+                                    onDone = { pick = null },
+                                )
+                            }
                         }
                     }
                 }
@@ -1009,9 +1087,6 @@ internal fun CollageEditor(draft: IdeaDraft, vm: IdeasViewModel, collections: Li
             onDismiss = { noteEditing = null },
         )
     }
-    cropping?.let { item ->
-        CropDialog(item, onDone = { l, t, r, b -> vm.updateItem(item.copy(cropL = l, cropT = t, cropR = r, cropB = b), record = true) }, onDismiss = { cropping = null })
-    }
     if (pendingPhotos.isNotEmpty()) {
         PhotoLayoutDialog(
             pendingPhotos.size,
@@ -1061,7 +1136,7 @@ private fun PickTools(
             if (item == null) return
             when (item.kind) {
                 CollageKind.PHOTO -> {
-                    ToolButton(Icons.Filled.Crop, "Crop", "picked-crop") { onCrop(item) }
+                    if (!(item.inMosaic && collage.mosaic.on)) ToolButton(Icons.Filled.Crop, "Crop in place", "picked-crop") { onCrop(item) }
                     ToolButton(Icons.Filled.PushPin, "Open large and pin notes", "picked-open") { onOpen(item) }
                 }
                 CollageKind.TEXT -> {
@@ -1094,11 +1169,6 @@ private fun PickTools(
                 if (item.kind == CollageKind.PHOTO && collage.mosaic.on) {
                     ToggleRow("In the photo grid", "Off lets it sit anywhere", item.inMosaic, "collage-in-mosaic") { on ->
                         vm.updateItem(item.copy(inMosaic = on, rot = 0f), record = true)
-                    }
-                }
-                if (item.kind == CollageKind.PHOTO && item.cropped) {
-                    ActionRow(Icons.Filled.Crop, "Undo crop", "collage-uncrop") {
-                        vm.updateItem(item.copy(cropL = 0f, cropT = 0f, cropR = 1f, cropB = 1f), record = true)
                     }
                 }
             }
@@ -1304,107 +1374,6 @@ private fun NotepadDialog(item: CollageItem, onDone: (CollageItem) -> Unit, onDi
                 }
                 PopupSection("Text size") {
                     ChoiceChips(TEXT_SIZES.map { it.first }, TEXT_SIZES.indexOfFirst { it.second == textSize }, "note-text-size") { textSize = TEXT_SIZES[it].second }
-                }
-            }
-        }
-    }
-}
-
-/** Crop a photo: drag the corners or the frame, or pick a shape. */
-@Composable
-private fun CropDialog(item: CollageItem, onDone: (Float, Float, Float, Float) -> Unit, onDismiss: () -> Unit) {
-    val bitmap = rememberStoredImage(item.ref)
-    var l by remember { mutableStateOf(item.cropL) }
-    var t by remember { mutableStateOf(item.cropT) }
-    var r by remember { mutableStateOf(item.cropR) }
-    var b by remember { mutableStateOf(item.cropB) }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Surface(Modifier.fillMaxSize().testTag("crop-dialog"), color = Color(0xFF151515), contentColor = Color.White) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Crop", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                    TextButton(onClick = { l = 0f; t = 0f; r = 1f; b = 1f }) { Text("Reset", color = Color.White) }
-                    TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
-                    TextButton(onClick = { onDone(l, t, r, b); onDismiss() }, modifier = Modifier.testTag("crop-done")) { Text("Done", color = Color.White) }
-                }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                    if (bitmap != null) {
-                        val aspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
-                        val w = if (maxWidth / maxHeight > aspect) maxHeight * aspect else maxWidth
-                        val h = w / aspect
-                        Box(Modifier.size(w, h)) {
-                            Image(bitmap, null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-                            Canvas(
-                                Modifier.fillMaxSize().pointerInput(Unit) {
-                                    val grab = 28.dp.toPx()
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown()
-                                        val sw = size.width.toFloat()
-                                        val sh = size.height.toFloat()
-                                        val corners = listOf(Offset(l * sw, t * sh), Offset(r * sw, t * sh), Offset(r * sw, b * sh), Offset(l * sw, b * sh))
-                                        val corner = corners.indices.minByOrNull { (corners[it] - down.position).getDistance() }
-                                            ?.takeIf { (corners[it] - down.position).getDistance() < grab * 1.5f }
-                                        val inside = down.position.x / sw in l..r && down.position.y / sh in t..b
-                                        if (corner == null && !inside) return@awaitEachGesture
-                                        down.consume()
-                                        val minSize = 0.08f
-                                        while (true) {
-                                            val e = awaitPointerEvent()
-                                            val ch = e.changes.firstOrNull { it.pressed } ?: break
-                                            val d = ch.position - ch.previousPosition
-                                            val dx = d.x / sw
-                                            val dy = d.y / sh
-                                            when (corner) {
-                                                0 -> { l = (l + dx).coerceIn(0f, r - minSize); t = (t + dy).coerceIn(0f, b - minSize) }
-                                                1 -> { r = (r + dx).coerceIn(l + minSize, 1f); t = (t + dy).coerceIn(0f, b - minSize) }
-                                                2 -> { r = (r + dx).coerceIn(l + minSize, 1f); b = (b + dy).coerceIn(t + minSize, 1f) }
-                                                3 -> { l = (l + dx).coerceIn(0f, r - minSize); b = (b + dy).coerceIn(t + minSize, 1f) }
-                                                else -> {
-                                                    val mx = dx.coerceIn(-l, 1f - r)
-                                                    val my = dy.coerceIn(-t, 1f - b)
-                                                    l += mx; r += mx; t += my; b += my
-                                                }
-                                            }
-                                            ch.consume()
-                                        }
-                                    }
-                                },
-                            ) {
-                                val rl = l * size.width; val rt = t * size.height; val rr = r * size.width; val rb = b * size.height
-                                val dim = Color.Black.copy(alpha = 0.6f)
-                                drawRect(dim, Offset.Zero, Size(size.width, rt))
-                                drawRect(dim, Offset(0f, rb), Size(size.width, size.height - rb))
-                                drawRect(dim, Offset(0f, rt), Size(rl, rb - rt))
-                                drawRect(dim, Offset(rr, rt), Size(size.width - rr, rb - rt))
-                                drawRect(Color.White, Offset(rl, rt), Size(rr - rl, rb - rt), style = Stroke(2.dp.toPx()))
-                                // Thirds, to help line things up.
-                                for (i in 1..2) {
-                                    val x = rl + (rr - rl) * i / 3f
-                                    val y = rt + (rb - rt) * i / 3f
-                                    drawLine(Color.White.copy(alpha = 0.4f), Offset(x, rt), Offset(x, rb), 1.dp.toPx())
-                                    drawLine(Color.White.copy(alpha = 0.4f), Offset(rl, y), Offset(rr, y), 1.dp.toPx())
-                                }
-                                listOf(Offset(rl, rt), Offset(rr, rt), Offset(rr, rb), Offset(rl, rb)).forEach { c ->
-                                    drawCircle(Color.White, 9.dp.toPx(), c)
-                                }
-                            }
-                        }
-                        // Shapes: a centred crop of that shape, as big as fits.
-                        Row(Modifier.align(Alignment.BottomCenter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Free" to null, "Square" to 1f, "4:3" to 4f / 3f, "3:4" to 3f / 4f).forEach { (label, ratio) ->
-                                BoardChip(label, Color.White.copy(alpha = 0.15f), Color.White, "crop-${label.replace(":", "x").lowercase()}") {
-                                    if (ratio == null) { l = 0f; t = 0f; r = 1f; b = 1f; return@BoardChip }
-                                    // ratio is width:height on screen; in fractions of the photo that's ratio / aspect.
-                                    val f = ratio / aspect
-                                    val (fw, fh) = if (f >= 1f) 1f to 1f / f else f to 1f
-                                    l = (1f - fw) / 2; r = l + fw; t = (1f - fh) / 2; b = t + fh
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

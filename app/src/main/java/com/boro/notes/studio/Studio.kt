@@ -439,6 +439,87 @@ object Board {
         return zoom to Pt(px, py)
     }
 
+    /**
+     * Sets a photo's crop to [l],[t],[r],[b] (fractions of the photo) while the photo itself stays
+     * put on the board: the item's place and width follow the visible part. [aspect] is the
+     * photo's width / height.
+     */
+    fun cropTo(item: CollageItem, aspect: Float, l: Float, t: Float, r: Float, b: Float): CollageItem {
+        val fullW = item.w / (item.cropR - item.cropL).coerceAtLeast(0.01f)
+        val fullH = fullW / aspect.coerceAtLeast(0.01f)
+        val nl = l.coerceIn(0f, 1f); val nr = r.coerceIn(nl + 0.01f, 1f)
+        val nt = t.coerceIn(0f, 1f); val nb = b.coerceIn(nt + 0.01f, 1f)
+        return item.copy(
+            x = item.x + (nl - item.cropL) * fullW,
+            y = item.y + (nt - item.cropT) * fullH,
+            w = (nr - nl) * fullW,
+            cropL = nl, cropT = nt, cropR = nr, cropB = nb,
+        )
+    }
+
+    /**
+     * Drags a crop handle by ([dx], [dy]) board units (in the photo's own unturned frame): corners
+     * 0..3 (top-left, top-right, bottom-right, bottom-left) move the frame's edges; 4 slides the
+     * photo under the frame. The photo stays put; the frame never gets smaller than [min].
+     */
+    fun dragCrop(item: CollageItem, aspect: Float, handle: Int, dx: Float, dy: Float, min: Float = 0.06f): CollageItem {
+        val fullW = item.w / (item.cropR - item.cropL).coerceAtLeast(0.01f)
+        val fullH = fullW / aspect.coerceAtLeast(0.01f)
+        val fx = dx / fullW
+        val fy = dy / fullH
+        var l = item.cropL; var t = item.cropT; var r = item.cropR; var b = item.cropB
+        when (handle) {
+            0 -> { l = (l + fx).coerceIn(0f, r - min); t = (t + fy).coerceIn(0f, b - min) }
+            1 -> { r = (r + fx).coerceIn(l + min, 1f); t = (t + fy).coerceIn(0f, b - min) }
+            2 -> { r = (r + fx).coerceIn(l + min, 1f); b = (b + fy).coerceIn(t + min, 1f) }
+            3 -> { l = (l + fx).coerceIn(0f, r - min); b = (b + fy).coerceIn(t + min, 1f) }
+            else -> {
+                // The frame stays where it is on the board; the photo slides under it.
+                val mx = (-fx).coerceIn(-l, 1f - r)
+                val my = (-fy).coerceIn(-t, 1f - b)
+                return item.copy(cropL = l + mx, cropR = r + mx, cropT = t + my, cropB = b + my)
+            }
+        }
+        return cropTo(item, aspect, l, t, r, b)
+    }
+
+    /** A crop of shape [ratio] (width / height), as big as fits, centred where the crop is now. */
+    fun cropShape(item: CollageItem, aspect: Float, ratio: Float?): CollageItem {
+        if (ratio == null) return cropTo(item, aspect, 0f, 0f, 1f, 1f)
+        val f = ratio / aspect // the crop's width / height in photo fractions
+        val (fw, fh) = if (f >= 1f) 1f to 1f / f else f to 1f
+        val cx = ((item.cropL + item.cropR) / 2).coerceIn(fw / 2, 1f - fw / 2)
+        val cy = ((item.cropT + item.cropB) / 2).coerceIn(fh / 2, 1f - fh / 2)
+        return cropTo(item, aspect, cx - fw / 2, cy - fh / 2, cx + fw / 2, cy + fh / 2)
+    }
+
+    /**
+     * Which crop handle is at ([x], [y]) on the board: a corner 0..3 within [r], 4 inside the
+     * frame, or null. [h] is the item's height (board units).
+     */
+    fun cropHandleAt(item: CollageItem, h: Float, x: Float, y: Float, r: Float): Int? {
+        val (lx, ly) = local(item, h, x, y)
+        val corners = listOf(Pt(0f, 0f), Pt(item.w, 0f), Pt(item.w, h), Pt(0f, h))
+        corners.indices.minByOrNull { corners[it].dist(Pt(lx, ly)) }?.let { if (corners[it].dist(Pt(lx, ly)) <= r) return it }
+        return if (lx in 0f..item.w && ly in 0f..h) 4 else null
+    }
+
+    /** A board point in an item's own frame (top-left at 0,0, unturned). */
+    fun local(item: CollageItem, h: Float, x: Float, y: Float): Pair<Float, Float> {
+        val cx = item.x + item.w / 2
+        val cy = item.y + h / 2
+        val a = -item.rot * PI.toFloat() / 180f
+        val dx = x - cx
+        val dy = y - cy
+        return (dx * cos(a) - dy * sin(a) + item.w / 2) to (dx * sin(a) + dy * cos(a) + h / 2)
+    }
+
+    /** Turns a board-space move into the item's own (unturned) frame. */
+    fun localMove(item: CollageItem, dx: Float, dy: Float): Pair<Float, Float> {
+        val a = -item.rot * PI.toFloat() / 180f
+        return (dx * cos(a) - dy * sin(a)) to (dx * sin(a) + dy * cos(a))
+    }
+
     /** Rubs out every pen mark that passes within [r] of ([x], [y]). */
     fun eraseMarks(c: Collage, x: Float, y: Float, r: Float): Collage {
         val left = c.marks.filterNot { m ->
