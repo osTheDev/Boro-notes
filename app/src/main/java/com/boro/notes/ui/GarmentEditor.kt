@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -104,12 +105,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.garment.DotKind
 import com.boro.notes.garment.Features
 import com.boro.notes.garment.GBounds
+import com.boro.notes.garment.Dims
 import com.boro.notes.garment.Garment
 import com.boro.notes.garment.GarmentDrawing
 import com.boro.notes.garment.GarmentSide
 import com.boro.notes.garment.Garments
 import com.boro.notes.garment.Landmark
 import com.boro.notes.garment.LineKind
+import com.boro.notes.garment.Mark
+import com.boro.notes.garment.MarkStyle
+import com.boro.notes.garment.Marks
 import com.boro.notes.garment.Pattern
 import com.boro.notes.garment.Piece
 import com.boro.notes.garment.PieceKind
@@ -124,7 +129,7 @@ import kotlinx.coroutines.withContext
 const val TAG_GARMENT_EDITOR = "garmentEditor"
 const val TAG_GARMENT_CANVAS = "garmentCanvas"
 
-private enum class GTool { MOVE, POINTS, HARDWARE, FILL }
+private enum class GTool { MOVE, POINTS, MARK, HARDWARE, FILL }
 
 /** Bright enough to read on the dark canvas (the app is mostly used in dark mode). */
 private val TOPSTITCH = Color(0xFFE3A93C)
@@ -167,6 +172,7 @@ private fun DrawScope.drawGarment(
     text: TextMeasurer? = null,
     fabric: Int? = null,
     handles: List<Pt> = emptyList(),
+    live: Mark? = null,
 ) {
     fun px(p: Pt) = Offset(origin.x + p.x * scale, origin.y + p.y * scale)
     fun path(pts: List<Pt>, closed: Boolean) = Path().apply {
@@ -203,8 +209,14 @@ private fun DrawScope.drawGarment(
         }
     }
     d.dots.forEach { dot -> drawDot(px(dot.at), dot.r * scale, dot.kind, inks, w) }
+    drawMarks(Marks.all(art.marks), ::px, scale, w)
     art.pieces.filter { !it.hidden }.forEach { p ->
-        drawPiece(p, ::px, scale, origin, inks, w, selected = p.id == selected, showPoints = showPoints && p.id == selected, garmentFabric = fabric)
+        drawPiece(p, ::px, scale, origin, inks, w, selected = p.id == selected, showPoints = showPoints && p.id == selected, garmentFabric = fabric, dims = d.dims)
+    }
+    // The line or point being placed, with a ring on each snapped end.
+    live?.let { m ->
+        drawMarks(Marks.all(listOf(m)), ::px, scale, w)
+        m.pts().forEach { drawCircle(inks.select, 6f * w, px(it), style = Stroke(1.5f * w)) }
     }
     // Resize handles: a bar on the middle of each side of the picked piece.
     handles.forEach { h ->
@@ -221,6 +233,36 @@ private const val STITCH_OFF = 0.045f
 
 /** Real thread is about 0.04 in; on screen it's kept between a hairline and a fine line. */
 private fun threadWidth(w: Float, scale: Float) = (0.04f * scale).coerceIn(0.45f * w, 1.1f * w)
+
+/** Dotted-line dots: about five to the inch. */
+private const val DOT_EVERY = 0.2f
+
+/** Points and stitch/dot lines: thread-thin when zoomed out, never thicker than a fine line. */
+private fun DrawScope.drawMarks(marks: List<Mark>, px: (Pt) -> Offset, scale: Float, w: Float) {
+    if (marks.isEmpty()) return
+    val thread = threadWidth(w, scale)
+    for (m in marks) {
+        val pts = m.pts()
+        if (pts.isEmpty()) continue
+        if (pts.size == 1) {
+            val c = px(pts[0])
+            val r = (0.09f * scale).coerceIn(2.6f * w, 5f * w)
+            drawCircle(TOPSTITCH, r, c)
+            drawCircle(Color.Black.copy(alpha = 0.45f), r, c, style = Stroke(0.8f * w))
+            continue
+        }
+        val path = Path().apply { moveTo(px(pts[0]).x, px(pts[0]).y); for (i in 1 until pts.size) lineTo(px(pts[i]).x, px(pts[i]).y) }
+        when (m.style) {
+            MarkStyle.STITCH -> drawPath(path, TOPSTITCH, style = Stroke(thread, cap = StrokeCap.Butt, pathEffect = PathEffect.dashPathEffect(floatArrayOf(STITCH_ON * scale, STITCH_OFF * scale))))
+            MarkStyle.DOTS -> {
+                val dot = (thread * 2.4f).coerceAtLeast(2f * w)
+                val gap = (DOT_EVERY * scale).coerceAtLeast(dot * 1.8f)
+                drawPath(path, TOPSTITCH, style = Stroke(dot, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.01f, gap))))
+            }
+            MarkStyle.LINE -> drawPath(path, SASHIKO_THREAD, style = Stroke(1.3f * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
 
 private fun DrawScope.drawDot(c: Offset, r: Float, kind: DotKind, inks: Inks, w: Float) {
     // The rim never outweighs the rivet itself when zoomed out.
@@ -303,6 +345,7 @@ private fun DrawScope.drawPiece(
     selected: Boolean,
     showPoints: Boolean,
     garmentFabric: Int? = null,
+    dims: Dims? = null,
 ) {
     val geo = PieceGeo.of(p)
     // Inside the transform one unit is an inch: screen-pixel sizes are divided by the scale.
@@ -334,12 +377,14 @@ private fun DrawScope.drawPiece(
         val edge = ((if (selected) 0.12f else 0.07f)).coerceIn((if (selected) 1.6f else 0.8f) * w * k, (if (selected) 2.6f else 1.6f) * w * k)
         drawPath(geo.outline, if (selected) inks.select else inks.line, style = Stroke(edge, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
+    drawMarks(Marks.of(p), px, scale, w)
     Pieces.hardware(p).forEach { h ->
         val r = when (h.kind) { DotKind.SNAP -> 0.32f; DotKind.BUTTON -> 0.3f; DotKind.RIVET -> 0.15f }
         drawDot(px(Pt(h.x, h.y)), r * scale, h.kind, inks, w)
     }
     if (showPoints) {
-        p.pts().forEach { pt ->
+        val pts = p.pts()
+        Pieces.handles(p, dims).map { pts[it] }.forEach { pt ->
             drawCircle(Color.White, 7f * w, px(pt))
             drawCircle(inks.select, 4.5f * w, px(pt))
         }
@@ -378,6 +423,10 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     val selected = art.pieces.firstOrNull { it.id == selectedId }
     var removePoints by rememberSaveable { mutableStateOf(false) }
     var hardwareKind by rememberSaveable { mutableStateOf(DotKind.RIVET) }
+    var markLine by rememberSaveable { mutableStateOf(true) }
+    var markStyle by rememberSaveable { mutableStateOf(MarkStyle.STITCH) }
+    var markMirror by rememberSaveable { mutableStateOf(false) }
+    var markErase by rememberSaveable { mutableStateOf(false) }
     var fabric by rememberSaveable { mutableStateOf(0) }
     var clearFill by rememberSaveable { mutableStateOf(false) }
     var landmark by rememberSaveable { mutableStateOf(Landmark.KNEE) }
@@ -525,11 +574,12 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                 val currentBaseOrigin by rememberUpdatedState(baseOrigin)
                 val touch = with(dens) { 24.dp.toPx() }
                 val live = remember { mutableStateListOf<Pt>() }
+                val currentArt by rememberUpdatedState(art)
                 Canvas(
                     Modifier
                         .fillMaxSize()
                         .testTag(TAG_GARMENT_CANVAS)
-                        .pointerInput(tool, removePoints, hardwareKind, fabric, clearFill, side, selectedId) {
+                        .pointerInput(tool, removePoints, hardwareKind, fabric, clearFill, side, selectedId, markLine, markStyle, markMirror, markErase) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 chip = null
@@ -543,7 +593,14 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                 val tol = touch / (currentFit * zoom)
                                 val piece = currentSelected?.takeIf { !it.locked }
                                 // What a drag does: move a point, move the piece, or pan.
-                                val vertex = if (tool == GTool.POINTS && piece != null && !removePoints) Pieces.nearestVertex(piece, start, tol) else null
+                                val vertex = if (tool == GTool.POINTS && piece != null && !removePoints) Pieces.nearestVertex(piece, start, tol, drawing.dims) else null
+                                // Marks: everything they can snap to, worked out once per touch.
+                                val markTool = tool == GTool.MARK && !markErase
+                                val targets = if (markTool) Marks.targets(drawing, currentArt) else emptyList()
+                                val corners = if (markTool) Marks.corners(targets) else emptyList()
+                                val markStart = if (markTool) Marks.snap(start, targets, tol * 0.8f, corners)?.at ?: start else start
+                                val drawsLine = markTool && markLine
+                                val seams = Garments.legSeams(drawing.dims)
                                 // A side handle (Move tool): drag it to lengthen or widen the piece from that side.
                                 val sideHandle = if (tool == GTool.MOVE && piece != null) Pieces.sideHandles(piece).filter { it.second.dist(start) <= tol * 1.1f }.minByOrNull { it.second.dist(start) }?.first else null
                                 val onPiece = piece != null && Pieces.outlines(piece).any { com.boro.notes.studio.Pad.contains(it, start) }
@@ -556,8 +613,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     val event = awaitPointerEvent()
                                     val pressed = event.changes.filter { it.pressed }
                                     if (pressed.isEmpty()) break
-                                    if (pressed.size >= 2 && vertex == null && !dragsPiece && sideHandle == null) {
+                                    if (pressed.size >= 2 && vertex == null && !dragsPiece && sideHandle == null && !(drawsLine && moved)) {
                                         multi = true
+                                        live.clear()
                                         val c = event.calculateCentroid()
                                         val newZoom = (zoom * event.calculateZoom()).coerceIn(0.6f, 6f)
                                         val k = newZoom / zoom
@@ -572,6 +630,12 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     if (multi || !moved) continue
                                     val at = inches(ch.position)
                                     when {
+                                        drawsLine -> {
+                                            val end = Marks.lineEnd(markStart, at, targets, Pieces.seamDirection(seams, at), tol * 0.8f, corners)
+                                            live.clear()
+                                            live.addAll(listOf(markStart, end))
+                                            chip = "Line " + Garments.number(end.dist(markStart), units) + " " + units.label
+                                        }
                                         sideHandle != null -> {
                                             val horizontal = sideHandle == Side4.LEFT || sideHandle == Side4.RIGHT
                                             val v = Garments.snapToStep(if (horizontal) at.x else at.y, units)
@@ -585,7 +649,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                             val pts = piece!!.pts()
                                             val n = listOf(pts[(vertex - 1 + pts.size) % pts.size], pts[(vertex + 1) % pts.size])
                                             val snapped = Pieces.snapPoint(at, n, current, tol * 0.7f)
-                                            updatePiece(record = false) { Pieces.movePoint(piece, vertex, snapped) }
+                                            updatePiece(record = false) { Pieces.movePoint(piece, vertex, snapped, drawing.dims) }
                                             chip = "Point · " + Garments.format(snapped.y, units) + " down from waist"
                                         }
                                         dragsPiece -> {
@@ -600,16 +664,25 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     }
                                 }
                                 if (moved || multi) chip = null
+                                if (drawsLine && moved && !multi && live.size == 2 && live[0].dist(live[1]) > 0.15f) {
+                                    val m = Mark(Pieces.flat(live.toList()), markStyle, markMirror)
+                                    vm.changeGarment { Marks.add(it, side, m) }
+                                }
                                 live.clear()
                                 if (multi || moved) return@awaitEachGesture
                                 // A tap.
                                 when (tool) {
                                     GTool.MOVE -> selectedId = Pieces.pieceAt(current.art(side), start)?.id
                                     GTool.POINTS -> if (piece != null) {
-                                        val i = Pieces.nearestVertex(piece, start, tol)
+                                        val i = Pieces.nearestVertex(piece, start, tol, drawing.dims)
                                         if (removePoints && i != null) updatePiece { Pieces.removePoint(it, i) }
                                         else if (i == null) Pieces.insertPoint(piece, start, tol)?.let { np -> updatePiece { np } }
                                     } else selectedId = Pieces.pieceAt(current.art(side), start)?.id
+                                    GTool.MARK -> when {
+                                        markErase -> vm.changeGarment { Marks.removeNear(it, side, start, tol) }
+                                        !markLine -> vm.changeGarment { Marks.add(it, side, Mark(Pieces.flat(listOf(markStart)), markStyle, markMirror)) }
+                                        else -> chip = "Drag to draw a line · its ends snap to edges and corners"
+                                    }
                                     GTool.HARDWARE -> if (piece != null) updatePiece { Pieces.toggleHardware(it, start, hardwareKind, tol * 1.5f) }
                                     else selectedId = Pieces.pieceAt(current.art(side), start)?.id
                                     GTool.FILL -> {
@@ -641,6 +714,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         drawing, art, panels, fit, baseOrigin, inks, lineScale = 1f / zoom,
                         selected = selectedId, showPoints = tool == GTool.POINTS, text = text, fabric = g.fabric,
                         handles = if (tool == GTool.MOVE && selected != null && !selected.locked) Pieces.sideHandles(selected).map { it.second } else emptyList(),
+                        live = if (live.isEmpty()) null else Mark(Pieces.flat(live.toList()), markStyle, markMirror),
                     )
                 }
                 val hint = chip ?: when {
@@ -650,6 +724,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     tool == GTool.POINTS && selected == null -> "Pick a piece to change its points"
                     tool == GTool.POINTS && removePoints -> "Tap a point to take it away"
                     tool == GTool.POINTS -> "Drag a point (it squares up and snaps to seams) · tap an edge to add one"
+                    tool == GTool.MARK && markErase -> "Tap a point or line to take it away"
+                    tool == GTool.MARK && markLine -> "Drag to draw a ${when (markStyle) { MarkStyle.STITCH -> "stitch"; MarkStyle.DOTS -> "dotted"; MarkStyle.LINE -> "solid" }} line · ends snap to edges, corners and pocket lines"
+                    tool == GTool.MARK -> "Tap to add a point · it snaps to edges, corners and pocket lines"
                     tool == GTool.HARDWARE && selected == null -> "Pick a piece, then tap its corners or edges"
                     tool == GTool.HARDWARE && !Pieces.takesHardware(selected!!) -> "Round panels don't take hardware"
                     tool == GTool.HARDWARE -> "Tap a corner or edge to add ${hardwareKind.label.lowercase()} · tap it again to remove"
@@ -761,7 +838,23 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     ToolPopup(Icons.Filled.Timeline, "Points", "garment-points", selected = tool == GTool.POINTS, onSelect = { tool = GTool.POINTS }) { _ ->
                         ToggleRow("Take points away", "Tap a point to remove it", removePoints, "garment-remove-points") { removePoints = it }
                         Text(
-                            "Drag a point: it squares up with its neighbours (level, plumb, or square to the seam) and sits on a seam or landmark when near. Tap an edge to add a point, e.g. to angle a double knee's bottom.",
+                            "Drag a point: it squares up with its neighbours (level, plumb, or square to the seam) and sits on a seam or landmark when near. Tap an edge to add a point, e.g. to angle a double knee's bottom. A double knee shows only its corners: its sides follow the seam.",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    ToolPopup(Icons.Filled.LinearScale, "Marks", "garment-marks", selected = tool == GTool.MARK, accent = TOPSTITCH, onSelect = { tool = GTool.MARK }) { close ->
+                        PopupSection("Add") {
+                            ChoiceChips(listOf("Line", "Point"), if (markLine) 0 else 1, "mark-kind") { markLine = it == 0; markErase = false; close() }
+                        }
+                        PopupSection("Line look") {
+                            ChoiceChips(MarkStyle.entries.map { it.label }, markStyle.ordinal, "mark-style") { markStyle = MarkStyle.entries[it] }
+                        }
+                        ToggleRow("Both legs", "Off a piece, also draw it on the other leg", markMirror, "mark-mirror") { markMirror = it }
+                        ToggleRow("Rub out", "Tap a point or line to take it away", markErase, "mark-erase") { markErase = it }
+                        ActionRow(Icons.Filled.Delete, "Clear marks off the base", "mark-clear", enabled = art.marks.isNotEmpty()) { close(); vm.changeGarment { Marks.clearBase(it, side) } }
+                        Text(
+                            "Ends snap to piece corners and edges, seams, the outline and pocket lines. A line squares up (level, plumb, along or across the seam). Drawn on a piece, it moves with that piece.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
