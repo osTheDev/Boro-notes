@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -215,15 +216,24 @@ class InnerStudioLayoutTest {
         rule.onNodeWithTag(com.boro.notes.ui.TAG_COLLAGE).assertIsDisplayed()
         rule.onNodeWithTag("collage-add").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("collage-sketch").performClick()
+        // + opens small squares beside it.
+        rule.onNodeWithTag("add-sketch").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("pick-1").performClick()
         rule.waitForIdle()
         val items = ideasVm.open.value!!.collage.items
         assertEquals(1, items.size)
-        rule.onNodeWithTag("collage-item-${items.single().id}").assertExists()
+        val itemTag = "collage-item-${items.single().id}"
+        rule.onNodeWithTag(itemTag).assertExists()
+        // A new thing is picked, with its own tools; Done lets go, double-tap picks it again.
         rule.onNodeWithTag("collage-selected").assertIsDisplayed()
-        // The board's own popups: mosaic settings.
+        rule.onNodeWithTag("picked-done").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("collage-selected").assertDoesNotExist()
+        rule.onNodeWithTag(itemTag).performTouchInput { doubleClick() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("collage-selected").assertIsDisplayed()
+        // The photo grid popup: columns and gaps.
         rule.onNodeWithTag("collage-mosaic").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("collage-mosaic-on").assertIsDisplayed()
@@ -235,30 +245,37 @@ class InnerStudioLayoutTest {
         rule.onNodeWithTag("collage-view-mode").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("collage-edit-mode").assertIsDisplayed()
-        rule.onNodeWithTag("collage-item-${items.single().id}").performClick()
+        rule.onNodeWithTag(itemTag).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("collage-viewer").assertIsDisplayed()
         rule.onNodeWithTag("collage-viewer-close").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("collage-viewer").assertDoesNotExist()
-
-        // The pen: one finger draws a red arrow on the board; "Remove last mark" takes it off.
         rule.onNodeWithTag("collage-edit-mode").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("collage-pen").performClick()
+
+        // Mark up: an arrow drawn with one finger (auto-straightened), then rubbed out whole.
+        rule.onNodeWithTag("collage-mark").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("pen-arrow").performClick()
+        rule.onNodeWithTag("mark-arrow").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag(com.boro.notes.ui.TAG_COLLAGE).performTouchInput {
-            swipe(Offset(width * 0.2f, height * 0.45f), Offset(width * 0.7f, height * 0.5f), durationMillis = 300)
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_COLLAGE_BOARD).performTouchInput {
+            swipe(Offset(width * 0.1f, height * 0.85f), Offset(width * 0.6f, height * 0.85f), durationMillis = 300)
         }
         rule.waitForIdle()
         val marks = ideasVm.open.value!!.collage.marks
         assertEquals(1, marks.size)
         assertTrue(marks.single().arrow)
-        assertEquals(1, ideasVm.open.value!!.collage.items.size) // the pen doesn't move things
-        rule.onNodeWithTag("pen-last").performClick()
+        assertEquals(1, ideasVm.open.value!!.collage.items.size) // drawing doesn't move things
+        rule.onNodeWithTag("collage-eraser").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_COLLAGE_BOARD).performTouchInput {
+            swipe(Offset(width * 0.35f, height * 0.75f), Offset(width * 0.35f, height * 0.95f), durationMillis = 300)
+        }
         rule.waitForIdle()
         assertTrue(ideasVm.open.value!!.collage.marks.isEmpty())
+        rule.onNodeWithTag("collage-undo").performClick()
+        rule.waitForIdle()
+        assertEquals(1, ideasVm.open.value!!.collage.marks.size)
     }
 }

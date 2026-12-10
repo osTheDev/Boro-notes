@@ -243,4 +243,101 @@ class StudioTest {
         assertNull(old.grid)
         assertFalse(old.oldPrint)
     }
+
+    @Test
+    fun eraserSmudgesPenButTakesArrowsAndYarnWhole() {
+        val B = com.boro.notes.studio.Board
+        val pen = com.boro.notes.studio.BoardMark((0..20).flatMap { listOf(0.1f + it * 0.02f, 0.5f) })
+        val arrow = com.boro.notes.studio.BoardMark(listOf(0.1f, 0.8f, 0.5f, 0.8f), arrow = true)
+        var c = Collage(
+            items = listOf(CollageItem("a", CollageKind.TEXT, x = 0f, y = 0f, w = 0.2f), CollageItem("b", CollageKind.TEXT, x = 0.8f, y = 0f, w = 0.2f)),
+            marks = listOf(pen, arrow),
+        )
+        c = B.toggleLink(c, "a", "b")
+        // Rubbing the middle of the pen line splits it in two; the arrow stays.
+        val smudged = B.rub(c, 0.3f, 0.5f, 0.03f)
+        assertEquals(3, smudged.marks.size)
+        assertTrue(smudged.marks.any { it.arrow })
+        // Touching the arrow anywhere takes it all.
+        assertTrue(B.rub(c, 0.45f, 0.81f, 0.02f).marks.none { it.arrow })
+        // The yarn sags between the two pins; rubbing its middle cuts it.
+        val mid = B.yarn(c, c.links.single())!![12]
+        assertTrue(mid.y > 0.012f)
+        assertTrue(B.rub(c, mid.x, mid.y, 0.01f).links.isEmpty())
+        assertEquals(c, B.rub(c, 0.5f, 0.3f, 0.01f))
+        // Double-tap finders.
+        assertEquals(0, B.linkAt(c, mid.x, mid.y, 0.01f))
+        assertEquals(1, B.markAt(c, 0.3f, 0.8f, 0.01f))
+        assertNull(B.markAt(c, 0.3f, 0.65f, 0.01f))
+        val moved = B.moveMark(c, 1, 0.1f, -0.1f)
+        assertEquals(0.2f, moved.marks[1].points[0], 1e-5f)
+        assertEquals(0.7f, moved.marks[1].points[1], 1e-5f)
+    }
+
+    @Test
+    fun straightenedArrowsAndLoops() {
+        val B = com.boro.notes.studio.Board
+        // A wobbly finger line becomes a clean straight arrow.
+        val wobbly = (0..40).map { Pt(0.1f + it * 0.01f, 0.3f + if (it % 2 == 0) 0.002f else -0.002f) }
+        val arrow = B.penMark(wobbly, 0xFFC62828, 2.5f, arrow = true, straighten = true, scale = 24f)!!
+        assertFalse(arrow.smooth)
+        assertTrue(arrow.arrow)
+        arrow.pts().forEach { assertEquals(0.3f, it.y, 0.01f) }
+        // A loop around something closes (and drops its arrow head).
+        val loop = (0..60).map { i ->
+            val a = i / 60.0 * 2 * Math.PI
+            Pt(0.5f + 0.2f * kotlin.math.cos(a).toFloat(), 0.5f + 0.15f * kotlin.math.sin(a).toFloat())
+        }
+        val circle = B.penMark(loop, 0xFFC62828, 2.5f, arrow = true, straighten = true, scale = 24f)!!
+        assertTrue(circle.closed)
+        assertFalse(circle.arrow)
+    }
+
+    @Test
+    fun itemsAreFoundUnderAFingerEvenWhenTurned() {
+        val B = com.boro.notes.studio.Board
+        val c = Collage(
+            items = listOf(
+                CollageItem("under", CollageKind.TEXT, x = 0f, y = 0f, w = 0.5f),
+                CollageItem("top", CollageKind.TEXT, x = 0.3f, y = 0.3f, w = 0.4f, rot = 45f),
+            ),
+        )
+        val heights = mapOf("under" to 0.5f, "top" to 0.1f)
+        assertEquals("under", B.itemAt(c, heights, 0.1f, 0.1f))
+        // The turned strip's centre is (0.5, 0.35); along its diagonal it's found, off it it isn't.
+        assertEquals("top", B.itemAt(c, heights, 0.6f, 0.45f))
+        assertEquals("under", B.itemAt(c, heights, 0.45f, 0.2f))
+        assertNull(B.itemAt(c, heights, 0.9f, 0.9f))
+        // Layer order: forward and back one step.
+        assertEquals(listOf("top", "under"), B.restack(c, "under", 1).items.map { it.id })
+        assertEquals(c, B.restack(c, "top", 1))
+    }
+
+    @Test
+    fun photosAddInBulkAndTheViewFitsThem() {
+        val B = com.boro.notes.studio.Board
+        var n = 0
+        val grid = com.boro.notes.studio.Mosaic(on = true, columns = 2, gap = 0f, shape = 1f, w = 0.8f)
+        val c = B.addPhotos(Collage(), listOf("a.jpg", "b.jpg", "c.jpg"), 0.5f, 0.5f, grid) { "p${n++}" }
+        assertTrue(c.mosaic.on)
+        assertEquals(2, c.mosaic.columns)
+        assertEquals(0.1f, c.mosaic.x, 1e-5f) // centred on the drop point
+        val slots = B.mosaicSlots(c)
+        assertEquals(3, slots.size)
+        assertEquals(0.5f, slots.getValue("p2").y, 1e-5f) // third photo starts row two
+        val loose = B.addPhotos(Collage(), listOf("a.jpg", "b.jpg"), 0.5f, 0.5f, null) { "q${n++}" }
+        assertFalse(loose.mosaic.on)
+        assertEquals(2, loose.items.size)
+        assertTrue(loose.items.none { it.inMosaic })
+
+        // Fit: everything (0.1..0.9 wide) fills a 1000 x 1000 px view with a margin, centred.
+        val (zoom, pan) = B.fit(c, emptyMap(), 1000f, 1000f)
+        assertEquals(0.88f / 0.8f, zoom, 1e-3f)
+        assertEquals(500f, pan.x + 0.5f * 1000f * zoom, 1f)
+        assertEquals(1f, B.fit(Collage(), emptyMap(), 1000f, 1000f).first, 0f)
+        // Crops and note text sizes survive saving.
+        val cropped = c.copy(items = c.items.map { it.copy(cropL = 0.1f, cropB = 0.7f, textSize = 1.3f) })
+        assertEquals(cropped, StudioJson.collage(StudioJson.encode(cropped)))
+        assertTrue(cropped.items.first().cropped)
+    }
 }
