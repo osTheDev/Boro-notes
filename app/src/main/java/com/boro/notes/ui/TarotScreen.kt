@@ -125,6 +125,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.studio.Fabric
 import com.boro.notes.tarot.Arcana
 import com.boro.notes.tarot.BACK_INKS
+import androidx.compose.ui.graphics.luminance
+import com.boro.notes.tarot.MAT_TONES
+import com.boro.notes.tarot.MAT_TEXTURES
+import com.boro.notes.tarot.MAT_LOOKS
 import com.boro.notes.tarot.CARD_RATIO
 import com.boro.notes.tarot.MAT_CARD_SIZES
 import com.boro.notes.tarot.MatCard
@@ -302,6 +306,12 @@ private fun TarotBar(
 
 private val DYE_LONGS: List<Long> get() = PUNCH_COLORS.map { it.toArgb().toLong() and 0xFFFFFFFFL }
 
+/** The same colour at about a third of its brightness, for the edge fade. */
+private fun darker(argb: Long): Long {
+    val c = Color(argb)
+    return Color(c.red * 0.38f, c.green * 0.38f, c.blue * 0.38f).toArgb().toLong() and 0xFFFFFFFFL
+}
+
 /** The most used deck actions sit in the bar itself, one tap each (app-wide rule: no menu for everyday actions). */
 @Composable
 private fun MatQuickActions(mat: TarotMat, vm: TarotViewModel, labelled: Boolean) {
@@ -344,11 +354,28 @@ private fun MatTools(mat: TarotMat, vm: TarotViewModel) {
         ActionRow(Icons.Filled.VisibilityOff, "Turn all face down", "tarotAllDown", enabled = mat.placed.isNotEmpty()) { vm.flipAll(false); close() }
     }
     ToolPopup(Icons.Filled.Palette, "Mat", "tarotMatTool", accent = Color(0xFFC08A1E)) {
-        PopupSection("Cloth") {
-            ColourDots(DYE_LONGS, DYE_LONGS.getOrNull(mat.cloth), "tarotCloth") { c -> vm.change { it.copy(cloth = DYE_LONGS.indexOf(c).coerceAtLeast(0)) } }
+        PopupSection("Looks") {
+            ChoiceChips(MAT_LOOKS.map { it.name }, MAT_LOOKS.indexOfFirst { it.applyTo(mat) == mat }, "tarotLook") { i -> vm.change { MAT_LOOKS[i].applyTo(it) } }
         }
-        PopupSection("Pattern") {
-            ChoiceChips(listOf("Felt", "Sashiko", "Plain"), mat.pattern, "tarotPattern") { p -> vm.change { it.copy(pattern = p) } }
+        PopupSection("Texture") {
+            ChoiceChips(MAT_TEXTURES.map { it.first }, MAT_TEXTURES.indexOfFirst { it.second == mat.pattern }, "tarotPattern") { i -> vm.change { it.copy(pattern = MAT_TEXTURES[i].second) } }
+        }
+        PopupSection("Cloth colour") {
+            ColourDots(MAT_TONES, mat.tone ?: DYE_LONGS.getOrNull(mat.cloth), "tarotCloth") { c -> vm.change { it.copy(tone = c) } }
+        }
+        ToggleRow("Fade at the edges", "The cloth deepens into a second colour towards its edges", mat.tone2 != null, "tarotFade") { on ->
+            vm.change { m -> m.copy(tone2 = if (on) (m.tone ?: DYE_LONGS.getOrNull(m.cloth) ?: MAT_TONES[0]).let { darker(it) } else null) }
+        }
+        if (mat.tone2 != null) {
+            PopupSection("Fade to") {
+                ColourDots(MAT_TONES, mat.tone2, "tarotCloth2") { c -> vm.change { it.copy(tone2 = c) } }
+            }
+        }
+        PopupSection("Edge") {
+            ChoiceChips(listOf("Running stitch", "Gold cord", "Double stitch", "None"), mat.edge, "tarotEdge") { e -> vm.change { it.copy(edge = e) } }
+        }
+        PopupSection("Light") {
+            ChoiceChips(listOf("Lamp", "Candlelight", "Even"), mat.light, "tarotLight") { l -> vm.change { it.copy(light = l) } }
         }
         PopupSection("Card backs") {
             ChoiceChips(BACK_INKS + "Dyed sashiko", if (mat.backArt in BACK_INKS.indices) mat.backArt else BACK_INKS.size, "tarotBackStyle") { i ->
@@ -677,31 +704,6 @@ private fun DrawScope.drawBack(colour: Color) {
 
 // ---- The mat ----
 
-private fun DrawScope.drawCloth(colour: Color, pattern: Int, density: Float) {
-    when (pattern) {
-        0 -> fillFabric(Path().apply { addRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size)) }, Fabric("Mat", colour.toArgb().toLong() and 0xFFFFFFFFL), density * 1.4f)
-        1 -> {
-            drawRect(colour)
-            val thread = Color.White.copy(alpha = 0.16f)
-            val step = 34f * density
-            val a = 5f * density
-            var y = step / 2
-            var row = 0
-            while (y < size.height) {
-                var x = if (row % 2 == 0) step / 2 else step
-                while (x < size.width) {
-                    drawLine(thread, Offset(x - a, y), Offset(x + a, y), strokeWidth = 1.6f * density)
-                    drawLine(thread, Offset(x, y - a), Offset(x, y + a), strokeWidth = 1.6f * density)
-                    x += step
-                }
-                y += step
-                row++
-            }
-        }
-        else -> drawRect(colour)
-    }
-}
-
 /**
  * The mat: the deck sits at the left; tap it to deal the next card into the next free spot, or drag
  * a card off it and drop it anywhere. Cards on the mat: drag to move, tap to turn over, double-tap
@@ -710,7 +712,11 @@ private fun DrawScope.drawCloth(colour: Color, pattern: Int, density: Float) {
 @Composable
 private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
     val density = LocalDensity.current
-    val cloth = PUNCH_COLORS[mat.cloth.mod(PUNCH_COLORS.size)]
+    val cloth = mat.tone?.let { Color(it) } ?: PUNCH_COLORS[mat.cloth.mod(PUNCH_COLORS.size)]
+    val cloth2 = mat.tone2?.let { Color(it) }
+    val clothTile = remember(mat.pattern, density.density) { MatCloth.tile(mat.pattern, density.density) }
+    // Words on the mat stay readable on light cloth (parchment) as well as dark.
+    val ink = if (cloth.luminance() > 0.45f) Color(0xFF2B2622) else Color.White
     val back = PUNCH_COLORS[mat.back.mod(PUNCH_COLORS.size)]
     val backArt = mat.backArt
     BoxWithConstraints(
@@ -740,24 +746,7 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         val current by rememberUpdatedState(mat)
 
         Canvas(Modifier.fillMaxSize().shadow(6.dp, MAT_SHAPE).clip(MAT_SHAPE)) {
-            drawCloth(cloth, mat.pattern, d)
-            // Light falls on the middle of the cloth; the edges sink a little.
-            drawRect(
-                Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = 0.06f), Color.Transparent, Color.Black.copy(alpha = 0.28f)),
-                    center = Offset(size.width / 2, size.height * 0.45f),
-                    radius = maxOf(size.width, size.height) * 0.75f,
-                ),
-            )
-            // A running stitch around the edge, like a hemmed cloth.
-            val inset = 9f * d
-            drawRoundRect(
-                Color.White.copy(alpha = 0.22f),
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - 2 * inset, size.height - 2 * inset),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f * d),
-                style = Stroke(1.4f * d, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f * d, 6f * d))),
-            )
+            drawMatCloth(cloth, cloth2, mat.pattern, clothTile, mat.light, mat.edge, d)
         }
 
         /** Where a card dropped with its centre at [cx], [cy] px ends up: snapped, and kept whole on the mat. */
@@ -823,9 +812,9 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
         ) {
             if (mat.deck.isEmpty()) {
                 Box(
-                    Modifier.fillMaxSize().border(1.5.dp, Color.White.copy(alpha = 0.5f), CARD_SHAPE),
+                    Modifier.fillMaxSize().border(1.5.dp, ink.copy(alpha = 0.5f), CARD_SHAPE),
                     contentAlignment = Alignment.Center,
-                ) { Text("Empty", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall) }
+                ) { Text("Empty", color = ink.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall) }
             } else {
                 val layers = minOf(3, mat.deck.size)
                 for (i in layers - 1 downTo 0) {
@@ -886,17 +875,17 @@ private fun CardMat(mat: TarotMat, vm: TarotViewModel, modifier: Modifier) {
 
         if (mat.placed.isEmpty()) {
             Column(Modifier.align(Alignment.Center).padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("✦", color = Color.White.copy(alpha = 0.45f), fontSize = 22.sp)
+                Text("✦", color = ink.copy(alpha = 0.45f), fontSize = 22.sp)
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "Tap the deck to deal, or drag a card out.",
-                    color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.titleMedium,
+                    color = ink.copy(alpha = 0.8f), style = MaterialTheme.typography.titleMedium,
                     fontFamily = FontFamily.Serif, textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Tap a card to turn it · double-tap to reverse · hold for more",
-                    color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    color = ink.copy(alpha = 0.55f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 )
             }
         }
