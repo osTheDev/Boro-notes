@@ -2,6 +2,8 @@ package com.boro.notes
 
 import com.boro.notes.tarot.Arcana
 import com.boro.notes.tarot.BACK_INKS
+import com.boro.notes.tarot.MAT_LOOKS
+import com.boro.notes.tarot.MAT_TEXTURES
 import com.boro.notes.tarot.Suit
 import com.boro.notes.tarot.TAROT_DECK
 import com.boro.notes.tarot.TarotJson
@@ -140,5 +142,19 @@ class TarotTest {
         val dyed = TarotMat(backArt = -1)
         assertEquals(-1, TarotJson.decode(TarotJson.encode(dyed)).backArt)
         assertEquals(5, BACK_INKS.size)
+    }
+
+    @Test
+    fun matLooksSaveAndOldMatsKeepTheirCloth() {
+        val old = TarotJson.decode("""{"deck":[0,1],"cloth":3,"pattern":1}""")
+        assertEquals(null, old.tone)
+        assertEquals(1, old.pattern)
+        assertEquals(0, old.edge)
+        val look = MAT_LOOKS.first { it.name == "Oxblood twill" }.applyTo(old)
+        assertEquals(look, TarotJson.decode(TarotJson.encode(look)))
+        assertEquals(3, look.pattern)
+        // Every texture value is listed once, and every look uses a listed texture.
+        assertEquals(MAT_TEXTURES.map { it.second }.toSet().size, MAT_TEXTURES.size)
+        assertTrue(MAT_LOOKS.all { l -> MAT_TEXTURES.any { it.second == l.pattern } })
     }
 }

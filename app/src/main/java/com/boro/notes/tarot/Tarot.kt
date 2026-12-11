@@ -269,8 +269,16 @@ data class TarotMat(
     val placed: List<MatCard> = emptyList(),
     /** Index into the shared dye palette for the cloth. */
     val cloth: Int = 8,
-    /** 0 felt grain, 1 sashiko crosses, 2 plain. */
+    /** Cloth texture, see [MAT_TEXTURES]: 0 soft felt, 1 sashiko crosses, 2 plain, 3 soft twill, 4 soft paper, 5 velvet. */
     val pattern: Int = 0,
+    /** A mat tone (ARGB, from [MAT_TONES]) that overrides the dye in [cloth]; null uses the dye. */
+    val tone: Long? = null,
+    /** A second tone the cloth fades into from the edges; null keeps one colour. */
+    val tone2: Long? = null,
+    /** The edge: 0 running stitch, 1 gold cord, 2 double stitch, 3 none. */
+    val edge: Int = 0,
+    /** Lighting: 0 a lamp over the middle, 1 warm candlelight, 2 even. */
+    val light: Int = 0,
     /** Index into the dye palette for the card backs. */
     val back: Int = 6,
     /** Which 1909 rose-and-lily back ([BACK_INKS]); -1 uses the dyed sashiko back in [back]. */
@@ -362,6 +370,32 @@ fun nextSlot(placed: List<MatCard>, cellW: Float, cellH: Float, startX: Float = 
     // Full: pile up in the middle, slightly offset so the new card shows.
     return (0.5f + 0.01f * (placed.size % 10)) to 0.5f
 }
+
+/** Cloth textures in menu order, as (label, [TarotMat.pattern] value); saved values never change. */
+val MAT_TEXTURES = listOf("Soft felt" to 0, "Soft twill" to 3, "Soft paper" to 4, "Velvet" to 5, "Sashiko" to 1, "Plain" to 2)
+
+/** Mat colours: deep, saturated tones that read well under cards, plus a few lights. */
+val MAT_TONES: List<Long> = listOf(
+    0xFF1F4D36, 0xFF0F5E4F, 0xFF16504F, 0xFF173A5E, 0xFF22265A, 0xFF2E1F5E,
+    0xFF4A1F57, 0xFF5E1A3A, 0xFF6B1622, 0xFF7A2E1A, 0xFF8A5A14, 0xFF3D3A1E,
+    0xFF2A2724, 0xFF3A4048, 0xFF14161C, 0xFF6E6252, 0xFFCDBF9F, 0xFFE8DCC2,
+)
+
+/** Ready-made mat looks: texture, tone, fade tone, edge and light in one tap. */
+data class MatLook(val name: String, val pattern: Int, val tone: Long, val tone2: Long?, val edge: Int, val light: Int) {
+    fun applyTo(m: TarotMat) = m.copy(pattern = pattern, tone = tone, tone2 = tone2, edge = edge, light = light)
+}
+
+val MAT_LOOKS = listOf(
+    MatLook("Green baize", 0, 0xFF1F4D36, 0xFF0E2A1D, 0, 0),
+    MatLook("Midnight velvet", 5, 0xFF22265A, 0xFF0B0C1E, 1, 1),
+    MatLook("Oxblood twill", 3, 0xFF6B1622, 0xFF2A070C, 1, 1),
+    MatLook("Indigo boro", 1, 0xFF173A5E, 0xFF0C1C30, 2, 0),
+    MatLook("Parchment", 4, 0xFFE8DCC2, 0xFFB9A37A, 3, 2),
+    MatLook("Plum felt", 0, 0xFF4A1F57, 0xFF1E0B25, 0, 1),
+    MatLook("Ink & gold", 3, 0xFF14161C, null, 1, 0),
+    MatLook("Teal paper", 4, 0xFF16504F, 0xFF0A2827, 2, 2),
+)
 
 /** The 1909 back scan (index 0, the original blue) and recolourings of it; assets tarot/backN.jpg. */
 val BACK_INKS = listOf("1909 blue", "Charcoal", "Burgundy", "Hunter green", "Indigo")
