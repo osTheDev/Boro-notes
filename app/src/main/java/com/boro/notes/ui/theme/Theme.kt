@@ -37,6 +37,9 @@ enum class HomePattern(val label: String) { NONE("None"), JUJI("Crosses"), SEIGA
 /** The stitched edge around a home tile. */
 enum class TileStitch(val label: String) { RUNNING("Running"), DOUBLE("Double"), SOLID("Solid"), NONE("None") }
 
+/** The grid printed on the Designs desk paper (boards, sketch shelf, projects). */
+enum class DeskGrid(val label: String) { NONE("Plain"), DOTS("Dots"), GRAPH("Graph") }
+
 /** How round the home tiles' corners are. */
 enum class TileCorners(val label: String, val radius: Int) { ROUND("Round", 24), SOFT("Soft", 14), SQUARE("Square", 4) }
 
@@ -52,6 +55,11 @@ data class LookSettings(
     /** Edge stitch per home tile; missing means running stitch. */
     val tileStitches: Map<String, TileStitch> = emptyMap(),
     val tileCorners: TileCorners = TileCorners.ROUND,
+    /** Designs desk paper tint, an index into `DESK_PAPERS` (0 follows the theme). */
+    val deskPaper: Int = 0,
+    val deskGrid: DeskGrid = DeskGrid.DOTS,
+    /** Paper fibres and specks on the desk and on cards. */
+    val deskGrain: Boolean = true,
 )
 
 /** Saves [LookSettings] on the phone. */
@@ -70,6 +78,9 @@ class LookPrefs(context: Context) {
             .putString("tileTex", s.tileTextures.entries.joinToString(",") { "${it.key}:${it.value.name}" })
             .putString("tileStitch", s.tileStitches.entries.joinToString(",") { "${it.key}:${it.value.name}" })
             .putString("tileCorners", s.tileCorners.name)
+            .putInt("deskPaper", s.deskPaper)
+            .putString("deskGrid", s.deskGrid.name)
+            .putBoolean("deskGrain", s.deskGrain)
             .apply()
     }
 
@@ -81,6 +92,9 @@ class LookPrefs(context: Context) {
         tileTextures = pairs("tileTex").mapNotNull { (k, v) -> enumOrNull<HomePattern>(v)?.let { k to it } }.toMap(),
         tileStitches = pairs("tileStitch").mapNotNull { (k, v) -> enumOrNull<TileStitch>(v)?.let { k to it } }.toMap(),
         tileCorners = enumOr(prefs.getString("tileCorners", null), TileCorners.ROUND),
+        deskPaper = prefs.getInt("deskPaper", 0),
+        deskGrid = enumOr(prefs.getString("deskGrid", null), DeskGrid.DOTS),
+        deskGrain = prefs.getBoolean("deskGrain", true),
     )
 
     /** Reads a saved "KEY:value,KEY:value" list. */

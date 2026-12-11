@@ -105,7 +105,16 @@ data class CollageItem(
     val inMosaic: Boolean = false,
     /** Notes pinned to spots on a photo. */
     val pins: List<CollagePin> = emptyList(),
-)
+    /** The part of a photo shown, as fractions of its width and height. */
+    val cropL: Float = 0f,
+    val cropT: Float = 0f,
+    val cropR: Float = 1f,
+    val cropB: Float = 1f,
+    /** Sticky note text size, as a multiple of the normal size. */
+    val textSize: Float = 1f,
+) {
+    val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR < 1f || cropB < 1f
+}
 
 /** A note pinned at ([x], [y]) on a photo, as fractions of its width and height. */
 @Serializable
@@ -131,6 +140,25 @@ data class Mosaic(
 )
 
 /**
+ * A pen mark drawn on a board (circling something, an arrow to a detail). [points] are x,y pairs
+ * in board units; [width] is dp on a 360 dp wide board, so it scales with the board.
+ */
+@Serializable
+data class BoardMark(
+    val points: List<Float>,
+    val color: Long = 0xFFC62828,
+    val width: Float = 2.5f,
+    /** Ends in an arrow head. */
+    val arrow: Boolean = false,
+    /** A loop (circling something). */
+    val closed: Boolean = false,
+    /** Freehand (smoothed); false once auto-straightened, drawn straight point to point. */
+    val smooth: Boolean = true,
+) {
+    fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
+}
+
+/**
  * An endless board. Units are board widths: 1.0 is the width of the screen at 100%, and items can
  * sit anywhere (negative or far out), so the board grows as you add to it.
  */
@@ -140,8 +168,14 @@ data class Collage(
     val paper: Long? = null,
     val links: List<CollageLink> = emptyList(),
     val mosaic: Mosaic = Mosaic(),
+    /** Pen marks over the board, oldest first. */
+    val marks: List<BoardMark> = emptyList(),
+    /** Grid on the paper: null follows the desk, otherwise 0 plain, 1 dots, 2 graph. */
+    val grid: Int? = null,
+    /** Photos take a warm old-print tone. */
+    val oldPrint: Boolean = false,
 ) {
-    val isEmpty get() = items.isEmpty()
+    val isEmpty get() = items.isEmpty() && marks.isEmpty()
 }
 
 /** A tile in the mosaic, in board units. */
@@ -189,6 +223,330 @@ object Board {
     fun remove(c: Collage, id: String): Collage =
         c.copy(items = c.items.filter { it.id != id }, links = c.links.filter { it.from != id && it.to != id })
 
+    /**
+     * A finished pen stroke: points closer than [minGap] (board units) to the last kept one are
+     * dropped, so a slow finger doesn't store hundreds of points. Null if it's too short to keep.
+     */
+    fun penMark(
+        raw: List<Pt>, color: Long, width: Float, arrow: Boolean,
+        minGap: Float = 0.004f,
+        /** Clean it up with the sketch engine: straight runs become lines, a loop closes. */
+        straighten: Boolean = false,
+        /** Sketch-engine units per board unit (about 24 squares across the screen). */
+        scale: Float = 24f,
+    ): BoardMark? {
+        if (raw.size < 2) return null
+        if (straighten && scale > 0f) {
+            val shape = Geometry.recognize(raw.map { it * scale }, emptyList(), DrawOptions(snapToGrid = false, straighten = true))
+            if (shape != null) {
+                val out = Geometry.outline(shape).map { it * (1f / scale) }
+                if (out.size >= 2) return BoardMark(out.flatMap { listOf(it.x, it.y) }, color, width, arrow && !shape.closed, closed = shape.closed, smooth = false)
+            }
+        }
+        val kept = ArrayList<Pt>()
+        raw.forEach { p -> if (kept.isEmpty() || hypot(p.x - kept.last().x, p.y - kept.last().y) >= minGap) kept += p }
+        if (kept.last() != raw.last()) kept += raw.last()
+        if (kept.size < 2) return null
+        return BoardMark(kept.flatMap { listOf(it.x, it.y) }, color, width, arrow)
+    }
+
+    /**
+     * The two barbs of an arrow head at the end of [points] (x,y pairs), [size] long: returns
+     * left barb end, tip, right barb end as x,y pairs, or null for a mark with no length. The
+     * direction comes from a point about [size] back, so a wobbly finger end doesn't skew it.
+     */
+    fun arrowHead(points: List<Float>, size: Float): List<Float>? {
+        if (points.size < 4) return null
+        val tx = points[points.size - 2]
+        val ty = points[points.size - 1]
+        var i = points.size - 4
+        var bx = points[i]
+        var by = points[i + 1]
+        while (i >= 0) {
+            bx = points[i]; by = points[i + 1]
+            if (hypot(tx - bx, ty - by) >= size) break
+            i -= 2
+        }
+        val len = hypot(tx - bx, ty - by)
+        if (len < 1e-6f) return null
+        val ux = (tx - bx) / len
+        val uy = (ty - by) / len
+        val a = 28.0 * PI / 180.0
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        // Rotate the backward direction by ±a.
+        val lx = -ux * c - (-uy) * s
+        val ly = -ux * s + (-uy) * c
+        val rx = -ux * c + (-uy) * s
+        val ry = ux * s + (-uy) * c
+        return listOf(tx + lx * size, ty + ly * size, tx, ty, tx + rx * size, ty + ry * size)
+    }
+
+    /**
+     * The eraser: arrows and straightened lines go whole, freehand pen is rubbed away where the
+     * finger passes (splitting it), and yarn touched within [r] is cut.
+     */
+    fun rub(c: Collage, x: Float, y: Float, r: Float): Collage {
+        val p = Pt(x, y)
+        var changed = false
+        val marks = c.marks.flatMap { m ->
+            val pts = m.pts()
+            if (!touches(pts, p, r, m.closed)) return@flatMap listOf(m)
+            changed = true
+            if (m.arrow || !m.smooth) return@flatMap emptyList()
+            // Split the line where the eraser passed; keep the runs either side.
+            val runs = ArrayList<List<Pt>>()
+            var run = ArrayList<Pt>()
+            pts.forEach { q ->
+                if (q.dist(p) <= r) {
+                    if (run.size >= 2) runs += run
+                    run = ArrayList()
+                } else run += q
+            }
+            if (run.size >= 2) runs += run
+            runs.map { BoardMark(it.flatMap { q -> listOf(q.x, q.y) }, m.color, m.width) }
+        }
+        val links = c.links.filterNot { l -> yarn(c, l)?.let { touches(it, p, r, false) } == true }
+        if (links.size != c.links.size) changed = true
+        return if (changed) c.copy(marks = marks, links = links) else c
+    }
+
+    private fun touches(pts: List<Pt>, p: Pt, r: Float, closed: Boolean): Boolean {
+        if (pts.size == 1) return pts[0].dist(p) <= r
+        val segs = pts.zipWithNext() + if (closed && pts.size > 2) listOf(pts.last() to pts.first()) else emptyList()
+        return segs.any { (a, b) -> Geometry.distToSegment(p, a, b) <= r }
+    }
+
+    /** Where yarn is pinned on an item: the middle of its top edge. */
+    fun pinPoint(c: Collage, id: String, slots: Map<String, Slot> = mosaicSlots(c)): Pt? {
+        val it = c.items.firstOrNull { item -> item.id == id } ?: return null
+        val s = slots[id]
+        return Pt((s?.x ?: it.x) + (s?.w ?: it.w) / 2, (s?.y ?: it.y) + 0.012f)
+    }
+
+    /** Points along a piece of yarn, sagging a little between its two pins (board units). */
+    fun yarn(c: Collage, link: CollageLink, slots: Map<String, Slot> = mosaicSlots(c), steps: Int = 24): List<Pt>? {
+        val a = pinPoint(c, link.from, slots) ?: return null
+        val b = pinPoint(c, link.to, slots) ?: return null
+        return yarnBetween(a, b, steps)
+    }
+
+    fun yarnBetween(a: Pt, b: Pt, steps: Int = 24): List<Pt> {
+        val sag = a.dist(b) * 0.12f
+        val m = Pt((a.x + b.x) / 2, (a.y + b.y) / 2 + sag)
+        return (0..steps).map { i ->
+            val t = i / steps.toFloat()
+            val u = 1 - t
+            Pt(u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y)
+        }
+    }
+
+    /** The top-most item under ([x], [y]); [heights] are measured heights (board units), width if unknown. */
+    fun itemAt(c: Collage, heights: Map<String, Float>, x: Float, y: Float): String? {
+        val slots = mosaicSlots(c)
+        return c.items.asReversed().firstOrNull { item ->
+            val s = slots[item.id]
+            val ix = s?.x ?: item.x
+            val iy = s?.y ?: item.y
+            val w = s?.w ?: item.w
+            val h = s?.h ?: heights[item.id] ?: w
+            val rot = if (s != null) 0f else item.rot
+            // Turn the point back by the item's turn, about its centre.
+            val cx = ix + w / 2
+            val cy = iy + h / 2
+            val a = -rot * PI.toFloat() / 180f
+            val dx = x - cx
+            val dy = y - cy
+            val lx = dx * cos(a) - dy * sin(a)
+            val ly = dx * sin(a) + dy * cos(a)
+            kotlin.math.abs(lx) <= w / 2 && kotlin.math.abs(ly) <= h / 2
+        }?.id
+    }
+
+    /** The top-most pen mark within [r] of ([x], [y]). */
+    fun markAt(c: Collage, x: Float, y: Float, r: Float): Int? =
+        c.marks.indices.reversed().firstOrNull { touches(c.marks[it].pts(), Pt(x, y), r, c.marks[it].closed) }
+
+    /** The yarn within [r] of ([x], [y]). */
+    fun linkAt(c: Collage, x: Float, y: Float, r: Float): Int? {
+        val slots = mosaicSlots(c)
+        return c.links.indices.reversed().firstOrNull { i -> yarn(c, c.links[i], slots)?.let { touches(it, Pt(x, y), r, false) } == true }
+    }
+
+    fun moveMark(c: Collage, index: Int, dx: Float, dy: Float): Collage {
+        val m = c.marks.getOrNull(index) ?: return c
+        val moved = m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy })
+        return c.copy(marks = c.marks.mapIndexed { i, old -> if (i == index) moved else old })
+    }
+
+    /** Moves one item a step up (+1) or down (-1) the stack. */
+    fun restack(c: Collage, id: String, step: Int): Collage {
+        val i = c.items.indexOfFirst { it.id == id }
+        if (i < 0) return c
+        val j = (i + step).coerceIn(0, c.items.lastIndex)
+        if (i == j) return c
+        val list = c.items.toMutableList()
+        val item = list.removeAt(i)
+        list.add(j, item)
+        return c.copy(items = list)
+    }
+
+    /**
+     * Lays [files] onto the board around ([cx], [cy]): into the mosaic grid ([grid] given: columns,
+     * gap, tile shape, grid width), or fanned out loose. New ids come from [newId].
+     */
+    fun addPhotos(c: Collage, files: List<String>, cx: Float, cy: Float, grid: Mosaic?, newId: () -> String): Collage {
+        if (files.isEmpty()) return c
+        if (grid != null) {
+            val hadGrid = c.mosaic.on && c.items.any { it.inMosaic && it.kind == CollageKind.PHOTO }
+            val base = setMosaic(c, true)
+            val m = if (hadGrid) base.mosaic.copy(columns = grid.columns, gap = grid.gap, shape = grid.shape)
+            else grid.copy(on = true, x = cx - grid.w / 2, y = cy - grid.w / 2)
+            val added = files.map { CollageItem(id = newId(), kind = CollageKind.PHOTO, ref = it, w = m.w / m.columns, inMosaic = true) }
+            return base.copy(mosaic = m, items = base.items + added)
+        }
+        val w = 0.34f
+        val added = files.mapIndexed { i, f ->
+            CollageItem(
+                id = newId(), kind = CollageKind.PHOTO, ref = f,
+                x = cx - w / 2 + ((i % 4) - 1.5f) * 0.2f, y = cy - w / 2 + (i / 4) * 0.28f + ((i % 3) - 1) * 0.03f, w = w,
+                rot = listOf(-4f, 3f, -2f, 5f, 0f)[i % 5],
+            )
+        }
+        return c.copy(items = c.items + added)
+    }
+
+    /** The area everything covers, measured heights used where known, for fitting the view. */
+    fun fit(c: Collage, heights: Map<String, Float>, viewW: Float, viewH: Float, margin: Float = 0.06f): Pair<Float, Pt> {
+        if (c.isEmpty || viewW <= 0f || viewH <= 0f) return 1f to Pt(0f, 0f)
+        val slots = mosaicSlots(c)
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        fun take(x: Float, y: Float) { minX = minOf(minX, x); minY = minOf(minY, y); maxX = maxOf(maxX, x); maxY = maxOf(maxY, y) }
+        c.items.forEach { item ->
+            val s = slots[item.id]
+            val x = s?.x ?: item.x
+            val y = s?.y ?: item.y
+            val w = s?.w ?: item.w
+            take(x, y); take(x + w, y + (s?.h ?: heights[item.id] ?: w))
+        }
+        c.marks.forEach { m -> m.pts().forEach { take(it.x, it.y) } }
+        val bw = (maxX - minX).coerceAtLeast(0.05f)
+        val bh = (maxY - minY).coerceAtLeast(0.05f)
+        // viewW is one board width in px at zoom 1; zoom fits the box with a margin all round.
+        val zoom = minOf(viewW * (1 - 2 * margin) / (bw * viewW), viewH * (1 - 2 * margin) / (bh * viewW)).coerceIn(0.15f, 4f)
+        val px = (viewW - bw * viewW * zoom) / 2 - minX * viewW * zoom
+        val py = (viewH - bh * viewW * zoom) / 2 - minY * viewW * zoom
+        return zoom to Pt(px, py)
+    }
+
+    /**
+     * Sets a photo's crop to [l],[t],[r],[b] (fractions of the photo) while the photo itself stays
+     * put on the board: the item's place and width follow the visible part. [aspect] is the
+     * photo's width / height.
+     */
+    fun cropTo(item: CollageItem, aspect: Float, l: Float, t: Float, r: Float, b: Float): CollageItem {
+        val fullW = item.w / (item.cropR - item.cropL).coerceAtLeast(0.01f)
+        val fullH = fullW / aspect.coerceAtLeast(0.01f)
+        val nl = l.coerceIn(0f, 1f); val nr = r.coerceIn(nl + 0.01f, 1f)
+        val nt = t.coerceIn(0f, 1f); val nb = b.coerceIn(nt + 0.01f, 1f)
+        return item.copy(
+            x = item.x + (nl - item.cropL) * fullW,
+            y = item.y + (nt - item.cropT) * fullH,
+            w = (nr - nl) * fullW,
+            cropL = nl, cropT = nt, cropR = nr, cropB = nb,
+        )
+    }
+
+    /**
+     * Drags a crop handle by ([dx], [dy]) board units (in the photo's own unturned frame): corners
+     * 0..3 (top-left, top-right, bottom-right, bottom-left) move the frame's edges; 4 slides the
+     * photo under the frame. The photo stays put; the frame never gets smaller than [min].
+     */
+    fun dragCrop(item: CollageItem, aspect: Float, handle: Int, dx: Float, dy: Float, min: Float = 0.06f): CollageItem {
+        val fullW = item.w / (item.cropR - item.cropL).coerceAtLeast(0.01f)
+        val fullH = fullW / aspect.coerceAtLeast(0.01f)
+        val fx = dx / fullW
+        val fy = dy / fullH
+        var l = item.cropL; var t = item.cropT; var r = item.cropR; var b = item.cropB
+        when (handle) {
+            0 -> { l = (l + fx).coerceIn(0f, r - min); t = (t + fy).coerceIn(0f, b - min) }
+            1 -> { r = (r + fx).coerceIn(l + min, 1f); t = (t + fy).coerceIn(0f, b - min) }
+            2 -> { r = (r + fx).coerceIn(l + min, 1f); b = (b + fy).coerceIn(t + min, 1f) }
+            3 -> { l = (l + fx).coerceIn(0f, r - min); b = (b + fy).coerceIn(t + min, 1f) }
+            else -> {
+                // The frame stays where it is on the board; the photo slides under it.
+                val mx = (-fx).coerceIn(-l, 1f - r)
+                val my = (-fy).coerceIn(-t, 1f - b)
+                return item.copy(cropL = l + mx, cropR = r + mx, cropT = t + my, cropB = b + my)
+            }
+        }
+        return cropTo(item, aspect, l, t, r, b)
+    }
+
+    /** A crop of shape [ratio] (width / height), as big as fits, centred where the crop is now. */
+    fun cropShape(item: CollageItem, aspect: Float, ratio: Float?): CollageItem {
+        if (ratio == null) return cropTo(item, aspect, 0f, 0f, 1f, 1f)
+        val f = ratio / aspect // the crop's width / height in photo fractions
+        val (fw, fh) = if (f >= 1f) 1f to 1f / f else f to 1f
+        val cx = ((item.cropL + item.cropR) / 2).coerceIn(fw / 2, 1f - fw / 2)
+        val cy = ((item.cropT + item.cropB) / 2).coerceIn(fh / 2, 1f - fh / 2)
+        return cropTo(item, aspect, cx - fw / 2, cy - fh / 2, cx + fw / 2, cy + fh / 2)
+    }
+
+    /**
+     * Which crop handle is at ([x], [y]) on the board: a corner 0..3 within [r], 4 inside the
+     * frame, or null. [h] is the item's height (board units).
+     */
+    fun cropHandleAt(item: CollageItem, h: Float, x: Float, y: Float, r: Float): Int? {
+        val (lx, ly) = local(item, h, x, y)
+        val corners = listOf(Pt(0f, 0f), Pt(item.w, 0f), Pt(item.w, h), Pt(0f, h))
+        corners.indices.minByOrNull { corners[it].dist(Pt(lx, ly)) }?.let { if (corners[it].dist(Pt(lx, ly)) <= r) return it }
+        return if (lx in 0f..item.w && ly in 0f..h) 4 else null
+    }
+
+    /** A board point in an item's own frame (top-left at 0,0, unturned). */
+    fun local(item: CollageItem, h: Float, x: Float, y: Float): Pair<Float, Float> {
+        val cx = item.x + item.w / 2
+        val cy = item.y + h / 2
+        val a = -item.rot * PI.toFloat() / 180f
+        val dx = x - cx
+        val dy = y - cy
+        return (dx * cos(a) - dy * sin(a) + item.w / 2) to (dx * sin(a) + dy * cos(a) + h / 2)
+    }
+
+    /** Turns a board-space move into the item's own (unturned) frame. */
+    fun localMove(item: CollageItem, dx: Float, dy: Float): Pair<Float, Float> {
+        val a = -item.rot * PI.toFloat() / 180f
+        return (dx * cos(a) - dy * sin(a)) to (dx * sin(a) + dy * cos(a))
+    }
+
+    /** Rubs out every pen mark that passes within [r] of ([x], [y]). */
+    fun eraseMarks(c: Collage, x: Float, y: Float, r: Float): Collage {
+        val left = c.marks.filterNot { m ->
+            val pts = m.points
+            var hit = false
+            var i = 0
+            while (!hit && i + 1 < pts.size) {
+                if (i + 3 < pts.size) {
+                    hit = segDist(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) <= r
+                } else if (i == 0) {
+                    hit = hypot(x - pts[0], y - pts[1]) <= r
+                }
+                i += 2
+            }
+            hit
+        }
+        return if (left.size == c.marks.size) c else c.copy(marks = left)
+    }
+
+    private fun segDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax
+        val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 == 0f) 0f else (((px - ax) * dx + (py - ay) * dy) / l2).coerceIn(0f, 1f)
+        return hypot(px - (ax + t * dx), py - (ay + t * dy))
+    }
+
     /** The area everything covers (at least the first screen), for fitting a thumbnail. Heights are guessed as square. */
     fun bounds(c: Collage): Slot {
         val slots = mosaicSlots(c)
@@ -197,6 +555,14 @@ object Board {
             val s = slots[item.id] ?: Slot(item.x, item.y, item.w, item.w)
             minX = minOf(minX, s.x); minY = minOf(minY, s.y)
             maxX = maxOf(maxX, s.x + s.w); maxY = maxOf(maxY, s.y + s.h)
+        }
+        c.marks.forEach { m ->
+            m.points.chunked(2).forEach { p ->
+                if (p.size == 2) {
+                    minX = minOf(minX, p[0]); maxX = maxOf(maxX, p[0])
+                    minY = minOf(minY, p[1]); maxY = maxOf(maxY, p[1])
+                }
+            }
         }
         return Slot(minX, minY, maxX - minX, maxY - minY)
     }

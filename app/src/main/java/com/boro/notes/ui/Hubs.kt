@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +40,14 @@ data class HubTab(val label: String, val icon: ImageVector, val tag: String)
  * look and work the same.
  */
 @Composable
-fun HubTabs(tabs: List<HubTab>, selected: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun HubTabs(
+    tabs: List<HubTab>,
+    selected: Int,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    /** A tool at the end of the strip (e.g. the Designs desk paper). */
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val cs = MaterialTheme.colorScheme
     val tints: List<Pair<Color, Color>> = listOf(
         cs.primaryContainer to cs.onPrimaryContainer,
@@ -47,28 +55,37 @@ fun HubTabs(tabs: List<HubTab>, selected: Int, onPick: (Int) -> Unit, modifier: 
         cs.secondaryContainer to cs.onSecondaryContainer,
         cs.primary to cs.onPrimary,
     )
-    Row(
-        modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        tabs.forEachIndexed { i, t ->
-            val on = i == selected
-            val (bg, fg) = tints[i % tints.size]
-            Row(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (on) bg else cs.surfaceContainer)
-                    .clickable { onPick(i) }
-                    .testTag(t.tag),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(t.icon, null, tint = if (on) fg else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(t.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (on) fg else cs.onSurfaceVariant)
+    BoxWithConstraints(modifier.fillMaxWidth().statusBarsPadding()) {
+        // On a narrow screen with a tool at the end, only the picked tab spells out its name.
+        val compact = trailing != null && maxWidth < 480.dp
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { i, t ->
+                val on = i == selected
+                val (bg, fg) = tints[i % tints.size]
+                val label = !compact || on
+                Row(
+                    Modifier
+                        .weight(if (compact && on) 2.2f else 1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (on) bg else cs.surfaceContainer)
+                        .clickable { onPick(i) }
+                        .testTag(t.tag),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(t.icon, if (label) null else t.label, tint = if (on) fg else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    if (label) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(t.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (on) fg else cs.onSurfaceVariant)
+                    }
+                }
             }
+            if (trailing != null) trailing()
         }
     }
 }

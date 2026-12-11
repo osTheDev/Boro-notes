@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -231,7 +232,7 @@ val PAD_PAPER = Color(0xFFFBF8F1)
 @Composable
 fun PadSurface(pad: SketchPad, width: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, overlay: DrawScope.(unit: Float) -> Unit = {}) {
     val unitDp = width / pad.padW
-    Box(modifier.size(width, unitDp * pad.padH).clipToBounds().background(PAD_PAPER)) {
+    Box(modifier.size(width, unitDp * pad.padH).clipToBounds().background(PAD_PAPER).drawBehind { drawGrain(0.8f) }) {
         if (pad.photo != null && pad.showPhoto) {
             val bitmap = rememberStoredImage(pad.photo)
             if (bitmap != null) {
@@ -256,7 +257,7 @@ fun PadSurface(pad: SketchPad, width: androidx.compose.ui.unit.Dp, modifier: Mod
 /** A small, read-only view of a sketch, fitted into [modifier]'s box. */
 @Composable
 fun PadThumbnail(pad: SketchPad, modifier: Modifier) {
-    BoxWithConstraints(modifier.background(PAD_PAPER), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.background(PAD_PAPER).drawBehind { drawGrain(0.8f) }, contentAlignment = Alignment.Center) {
         val w = minOf(maxWidth, maxHeight * (pad.padW / pad.padH))
         PadSurface(pad, w)
     }
