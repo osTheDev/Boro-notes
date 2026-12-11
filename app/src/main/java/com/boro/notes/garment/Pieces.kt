@@ -75,6 +75,8 @@ data class Piece(
     val round: Boolean = false,
     /** Resizing keeps its proportions (a circle stays a circle). */
     val keepRatio: Boolean = true,
+    /** Points and stitch/dot lines drawn on the piece; they move and mirror with it. */
+    val marks: List<Mark> = emptyList(),
 ) {
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
 }
@@ -193,6 +195,8 @@ object Pieces {
         val seams = Garments.legSeams(d).take(2)
         val pts = p.pts()
         // Every point on a seam, and a level top and bottom (two corners each).
+        // A point you added (shown as a handle) makes it reshaped, even if it sits on the seam.
+        if (handles(p, d).size != 4) return false
         return pts.all { pt -> seams.any { abs(Garments.xAt(it, pt.y) - pt.x) < 0.03f } } &&
             pts.count { abs(it.y - b.minY) < 0.01f } == 2 && pts.count { abs(it.y - b.maxY) < 0.01f } == 2
     }
@@ -249,8 +253,9 @@ object Pieces {
     private fun split(g: Garment, side: GarmentSide, id: String, cut: Float, top: List<Pt>, bottom: List<Pt>, nid: String): Pair<Garment, String?> {
         val art = g.art(side)
         val p = art.pieces.first { it.id == id }
-        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut })
-        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut })
+        fun above(m: Mark) = m.pts().let { q -> q.sumOf { it.y.toDouble() } / q.size.coerceAtLeast(1) } < cut
+        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut }, marks = p.marks.filter(::above))
+        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut }, marks = p.marks.filterNot(::above))
         val i = art.pieces.indexOf(p)
         val list = art.pieces.toMutableList().apply { set(i, a); add(i + 1, z) }
         return g.withArt(side, art.copy(pieces = list)) to nid
@@ -338,12 +343,65 @@ object Pieces {
     fun move(p: Piece, dx: Float, dy: Float): Piece = p.copy(
         points = p.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy },
         hardware = p.hardware.map { it.copy(x = it.x + dx, y = it.y + dy) },
+        marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy }) },
     )
 
-    fun nearestVertex(p: Piece, at: Pt, tol: Float): Int? {
+    fun nearestVertex(p: Piece, at: Pt, tol: Float, d: Dims? = null): Int? {
         val pts = p.pts()
-        val i = pts.indices.minByOrNull { pts[it].dist(at) } ?: return null
+        val i = handles(p, d).minByOrNull { pts[it].dist(at) } ?: return null
         return if (pts[i].dist(at) <= tol) i else null
+    }
+
+    /**
+     * The points you can grab. A double knee's sides follow the leg seam point for point (so it
+     * hugs the leg); those in-between seam points aren't shown or grabbed, only its corners and
+     * any point that leaves the seam.
+     */
+    fun handles(p: Piece, d: Dims?): List<Int> {
+        val pts = p.pts()
+        if (p.kind != PieceKind.KNEE || d == null || pts.size < 5) return pts.indices.toList()
+        val seams = Garments.legSeams(d)
+        fun seamOf(q: Pt): Int = seams.indexOfFirst { abs(Garments.xAt(it, q.y) - q.x) < 0.05f }
+        return pts.indices.filter { i ->
+            val s = seamOf(pts[i])
+            // A point you added sits between the seam's own points, so it stays showing.
+            s < 0 || seamOf(pts[(i - 1 + pts.size) % pts.size]) != s || seamOf(pts[(i + 1) % pts.size]) != s ||
+                seams[s].none { abs(it.y - pts[i].y) < 1e-3f }
+        }
+    }
+
+    /**
+     * A double knee with its hidden seam-following points worked out afresh: [keep] are the points
+     * you placed (corners and added points); between two of them on the same seam, the seam's own
+     * points are put back so the side still hugs the leg.
+     */
+    private fun reseam(keep: List<Pt>, d: Dims): List<Pt> {
+        val seams = Garments.legSeams(d)
+        fun seamOf(q: Pt): Int = seams.indexOfFirst { abs(Garments.xAt(it, q.y) - q.x) < 0.05f }
+        val out = ArrayList<Pt>()
+        for (i in keep.indices) {
+            val a = keep[i]
+            val b = keep[(i + 1) % keep.size]
+            out += a
+            val s = seamOf(a)
+            if (s < 0 || seamOf(b) != s) continue
+            val lo = minOf(a.y, b.y) + 0.05f
+            val hi = maxOf(a.y, b.y) - 0.05f
+            val ys = seams[s].map { it.y }.filter { it > lo && it < hi }.distinct().sorted()
+            (if (a.y < b.y) ys else ys.reversed()).forEach { y -> out += Pt(Garments.xAt(seams[s], y), y) }
+        }
+        return out
+    }
+
+    /** Moves one of a piece's points; a double knee's sides follow the seam to where its corners now are. */
+    fun movePoint(p: Piece, i: Int, to: Pt, d: Dims?): Piece {
+        if (p.kind != PieceKind.KNEE || d == null) return movePoint(p, i, to)
+        val pts = p.pts()
+        if (i !in pts.indices) return p
+        val keep = handles(p, d)
+        if (i !in keep) return movePoint(p, i, to)
+        val moved = keep.map { if (it == i) to else pts[it] }
+        return p.copy(points = flat(reseam(moved, d)))
     }
 
     private fun nearestOnSegment(p: Pt, a: Pt, b: Pt): Pt {
@@ -384,7 +442,7 @@ object Pieces {
     }
 
     /** The seam direction (unit) nearest [at], or straight down. */
-    private fun seamDirection(seams: List<List<Pt>>, at: Pt): Pt {
+    fun seamDirection(seams: List<List<Pt>>, at: Pt): Pt {
         var best: Pt? = null
         var bestD = Float.MAX_VALUE
         for (s in seams) for (i in 0 until s.size - 1) {
@@ -480,7 +538,10 @@ object Pieces {
             val b = bounds(after)
             return after.copy(points = flat(kneePanel(d, b.minY, b.maxY)))
         }
-        return onSeams(after, d)
+        // A reshaped knee: keep the points you placed (back on the seam), then let the sides hug the seam again.
+        val keep = handles(before, d)
+        val placed = onSeams(after, d).pts().filterIndexed { k, _ -> k in keep }
+        return after.copy(points = flat(reseam(placed, d)))
     }
 
     /** Stretches the piece to [w] wide about its middle. */
@@ -535,6 +596,7 @@ object Pieces {
     private fun mapPts(p: Piece, fx: (Float) -> Float, fy: (Float) -> Float): Piece = p.copy(
         points = flat(p.pts().map { Pt(fx(it.x), fy(it.y)) }),
         hardware = p.hardware.map { it.copy(x = fx(it.x), y = fy(it.y)) },
+        marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) fx(v) else fy(v) }) },
     )
 
     /** Puts points that were on a leg seam back on it (after the piece is stretched). */
