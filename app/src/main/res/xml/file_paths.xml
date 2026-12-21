@@ -2,4 +2,6 @@
 <paths>
     <!-- Camera shots land here before they're copied into the app's images. -->
     <cache-path name="camera" path="camera/" />
+    <!-- Paint pictures shared as PNGs. -->
+    <cache-path name="share" path="share/" />
 </paths>

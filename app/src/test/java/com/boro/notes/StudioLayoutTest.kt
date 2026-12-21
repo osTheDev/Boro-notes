@@ -3,6 +3,7 @@ package com.boro.notes
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -61,6 +62,71 @@ class CoverStudioLayoutTest {
         rule.onNodeWithTag("pad-straighten").assertIsDisplayed()
         rule.onNodeWithTag("pad-level-1").performClick()
         rule.waitForIdle()
+    }
+
+    @Test
+    fun paintOpensWithRibbonColoursAndCog() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas)
+        rule.setContent { testRoot(notesVm, designsVm, projectsVm = projectsVm, ideasVm = ideasVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-SKETCH").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_IDEA).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-paint").performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag(com.boro.notes.ui.TAG_PAINT_CANVAS)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAINT).assertIsDisplayed()
+        // Every tool sits in the ribbon, undo/redo and the cog in the title bar, colours along the bottom.
+        listOf("paint-pencil", "paint-brush", "paint-spray", "paint-eraser", "paint-bucket", "paint-picker", "paint-shapes", "paint-text", "paint-select", "paint-undo", "paint-redo", "paint-cog", "paint-colours", "paint-mixer")
+            .forEach { rule.onNodeWithTag(it).assertIsDisplayed() }
+        // A stroke makes the picture worth keeping and can be undone.
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAINT_CANVAS).performTouchInput { swipe(center, center + Offset(80f, 40f)) }
+        rule.waitForIdle()
+        assertTrue((ideasVm.open.value?.pad?.paint?.rev ?: 0) >= 1)
+        rule.onNodeWithTag("paint-undo").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("paint-cog").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("paint-cog-popup").assertIsDisplayed()
+        rule.onNodeWithTag("paint-size-2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Size · 1080 × 1440 px").assertIsDisplayed()
+    }
+
+    @Test
+    fun paintShapesPopupHoldsAllItsSettings() {
+        val notes = FakeNoteRepository()
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val designs = FakeDesignRepository()
+        rule.setContent {
+            testRoot(NotesViewModel(notes, SavedStateHandle()), DesignsViewModel(designs, notes, SavedStateHandle()), projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas), ideasVm = ideasVm)
+        }
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-SKETCH").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_IDEA).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-paint").performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag("paint-shapes")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("paint-shapes").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("paint-shapes-popup").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-6").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-style-2").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-square").assertIsDisplayed()
     }
 
     @Test
