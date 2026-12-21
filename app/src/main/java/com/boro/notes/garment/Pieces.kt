@@ -137,6 +137,7 @@ object Pieces {
     /** A new piece of [kind], sized and placed for this garment on the right leg. */
     fun make(kind: PieceKind, g: Garment, id: String): Piece {
         val d = Garments.dims(g)
+        if (g.kind.top) return makeOnTop(kind, d, id)
         val seams = Garments.legSeams(d)
         val k = d.kneeLine
         // The middle of the right leg at height y.
@@ -209,9 +210,64 @@ object Pieces {
         return (0 until n).map { i -> val a = i * 2 * PI / n - PI / 2; Pt(c.x + rx * cos(a).toFloat(), c.y + ry * sin(a).toFloat()) }
     }
 
-    /** A new round panel: a 5 in circle a little above the knee. */
+    /** The middle of a top's body (right half) across from the centre to the side, at height [y]. */
+    private fun bodyMid(d: Dims, y: Float): Float {
+        val side = Garments.seams(d).first()
+        return (Garments.xAt(side, y) + d.neck / 2) / 2 + 0.4f
+    }
+
+    /** A new piece on a top: a chest pocket, a panel on the front, or an elbow patch. */
+    private fun makeOnTop(kind: PieceKind, d: Dims, id: String): Piece = when (kind) {
+        PieceKind.PATCH -> {
+            val y0 = d.chestLine - 2.5f
+            val cx = bodyMid(d, y0)
+            Piece(id, kind.label, kind, flat(rect(cx - 2.5f, y0, cx + 2.5f, y0 + 5.75f)), opening = Side4.TOP)
+        }
+        PieceKind.KNEE -> makeElbow(d, id) ?: makeOnTop(PieceKind.PANEL, d, id)
+        else -> {
+            val y0 = (d.chestLine + 2.5f).coerceAtMost(d.length - 5f)
+            val cx = bodyMid(d, y0)
+            Piece(id, kind.label, kind, flat(rect(cx - 2.5f, y0, cx + 2.5f, y0 + 4f)))
+        }
+    }
+
+    /**
+     * A boro elbow patch on a long sleeve, along the sleeve (the sleeve is drawn at an angle) and on
+     * both arms, with crosses stitched through it; null on a top without long sleeves.
+     */
+    fun makeElbow(d: Dims, id: String): Piece? {
+        if (!d.kind.sleeves || d.sleeve < 14f) return null
+        val (c, axis, w) = Tops.sleeveAt(d, 0.56f) ?: return null
+        val across = Pt(-axis.y, axis.x)
+        val hw = (w * 0.38f).coerceAtLeast(1.5f)
+        val hl = 3f
+        val cut = 0.7f
+        // A long octagon: a rectangle with clipped corners, turned to lie along the sleeve.
+        val local = listOf(
+            Pt(-hw + cut, -hl), Pt(hw - cut, -hl), Pt(hw, -hl + cut), Pt(hw, hl - cut),
+            Pt(hw - cut, hl), Pt(-hw + cut, hl), Pt(-hw, hl - cut), Pt(-hw, -hl + cut),
+        )
+        val pts = local.map { c + across * it.x + axis * it.y }
+        return Piece(id, "Elbow patch", PieceKind.PANEL, flat(pts), mirror = true, pattern = Pattern.JUJI, spacing = Pattern.JUJI.spacing, topstitch = 1)
+    }
+
+    /** Adds an elbow patch on top (long sleeves only). */
+    fun addElbow(g: Garment, side: GarmentSide): Pair<Garment, String>? {
+        val id = nextId(g)
+        val art = g.art(side)
+        val piece = makeElbow(Garments.dims(g), id) ?: return null
+        val count = art.pieces.count { it.name.startsWith("Elbow patch") }
+        return g.withArt(side, art.copy(pieces = art.pieces + if (count > 0) piece.copy(name = "Elbow patch ${count + 1}") else piece)) to id
+    }
+
+    /** A new round panel: a 5 in circle a little above the knee (on a top, on the front below the chest). */
     fun makeRound(g: Garment, id: String): Piece {
         val d = Garments.dims(g)
+        if (g.kind.top) {
+            val y = (d.chestLine + 4.5f).coerceAtMost(d.length - 3f)
+            val cx = bodyMid(d, y)
+            return Piece(id, "Round panel", PieceKind.PANEL, flat(oval(cx - 2f, y - 2f, cx + 2f, y + 2f)), round = true)
+        }
         val seams = Garments.legSeams(d)
         val y = d.kneeLine - 6f
         val cx = (Garments.xAt(seams[0], y) + Garments.xAt(seams[1], y)) / 2
@@ -464,7 +520,7 @@ object Pieces {
      */
     fun snapPoint(to: Pt, neighbours: List<Pt>, g: Garment, tol: Float, square: Boolean = true): Pt {
         val d = Garments.dims(g)
-        val seams = Garments.legSeams(d)
+        val seams = Garments.seams(d)
         var p = to
         // Seams first: a point on a seam stays on it.
         var onSeam: Pt? = null
@@ -489,7 +545,8 @@ object Pieces {
                         val q = Pt(n.x + dir.x * t, n.y + dir.y * t)
                         if (onSeam == null) p = q else {
                             // Keep it on the seam: slide along the seam to where it's square.
-                            p = Pt(Garments.xAt(seams.minBy { s -> abs(Garments.xAt(s, q.y) - q.x) }, q.y), q.y)
+                            p = if (d.kind.top) onNearestSeam(seams, q)
+                            else Pt(Garments.xAt(seams.minBy { s -> abs(Garments.xAt(s, q.y) - q.x) }, q.y), q.y)
                         }
                         break
                     }
@@ -497,11 +554,23 @@ object Pieces {
             }
         }
         if (onSeam == null) {
-            val landmarks = Landmark.entries.map { Garments.landmarkY(d, it) }
+            val landmarks = Garments.landmarks(d.kind).map { Garments.landmarkY(d, it) }
             val ly = landmarks.minBy { abs(it - p.y) }
             p = if (abs(ly - p.y) < tol * 0.6f) Pt(p.x, ly) else p
         }
         return p
+    }
+
+    /** The nearest point on any seam (a top's seams run every way, so it can't go by height). */
+    private fun onNearestSeam(seams: List<List<Pt>>, q: Pt): Pt {
+        var best = q
+        var bestD = Float.MAX_VALUE
+        for (s in seams) for (i in 0 until s.size - 1) {
+            val c = nearestOnSegment(q, s[i], s[i + 1])
+            val dd = c.dist(q)
+            if (dd < bestD) { bestD = dd; best = c }
+        }
+        return best
     }
 
     /** Snaps a whole-piece move so its top lands on a quarter inch. */
