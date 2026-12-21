@@ -221,6 +221,21 @@ fun BoroRoot(
                             onLookChange = onLookChange,
                             onOpen = go,
                             onTrash = { trashOpen = true },
+                            recent = androidx.compose.runtime.remember(notes, designs) { recentItems(notes, designs) },
+                            onResume = { item ->
+                                when (item) {
+                                    is RecentItem.NoteItem -> {
+                                        notesVm.open(item.id)
+                                        // Notes open full screen, as they do from the list on the inner screen.
+                                        if (wide) notesVm.setFullScreen(true)
+                                        go(Section.NOTES)
+                                    }
+                                    is RecentItem.DesignItem -> {
+                                        designsVm.open(item.id)
+                                        go(Section.DESIGNS)
+                                    }
+                                }
+                            },
                         )
                     }
                     Section.NOTES, Section.JOURNAL -> NotesHub(

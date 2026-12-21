@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -58,7 +61,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -76,8 +78,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.boro.notes.data.Design
+import com.boro.notes.data.Note
 import com.boro.notes.ui.theme.DarkMode
 import com.boro.notes.ui.theme.HomePattern
 import com.boro.notes.ui.theme.LookSettings
@@ -99,9 +104,6 @@ data class HomeStats(
     val tarotOnMat: Int = 0,
 )
 
-/** A shortcut inside a hub tile. [section] null means it's coming in a later update. */
-private data class TileChip(val label: String, val tag: String, val section: Section?)
-
 /**
  * A home tile: one per hub. [key] is also where its colour, texture and stitch are saved, so the
  * keys of the old Notes, Designs, Tasks and Tarot tiles carry their looks over.
@@ -112,29 +114,48 @@ private data class HomeTile(
     val icon: ImageVector,
     val defaultColor: Int,
     val section: Section,
-    val chips: List<TileChip> = emptyList(),
 )
 
 private val TILES = listOf(
-    HomeTile(
-        "NOTES", "Notes", Icons.Filled.EditNote, 0, Section.NOTES,
-        chips = listOf(TileChip("Notes", "tile-notes", Section.NOTES), TileChip("Journal", "tile-journal", Section.JOURNAL)),
-    ),
-    HomeTile(
-        "DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS,
-        chips = listOf(TileChip("Sashiko soon", "tile-sashiko", null)),
-    ),
+    HomeTile("NOTES", "Notes", Icons.Filled.EditNote, 0, Section.NOTES),
+    HomeTile("DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS),
     HomeTile("TASKS", "Tasks", Icons.Filled.TaskAlt, 2, Section.TASKS),
     HomeTile("TAROT", "Cards", Icons.Filled.Style, 4, Section.TAROT),
     HomeTile("TV", "Fish Network", Icons.Filled.Tv, 3, Section.TV),
 )
 
+/** Something to pick up again from Home's recent strip. */
+sealed interface RecentItem {
+    val id: Long
+    val updatedAt: Long
+
+    data class NoteItem(val note: Note) : RecentItem {
+        override val id: Long get() = note.id
+        override val updatedAt: Long get() = note.updatedAt
+    }
+
+    data class DesignItem(val design: Design) : RecentItem {
+        override val id: Long get() = design.id
+        override val updatedAt: Long get() = design.updatedAt
+    }
+}
+
+/** The latest notes and designs together, newest first. */
+fun recentItems(notes: List<Note>, designs: List<Design>, limit: Int = 12): List<RecentItem> =
+    (notes.map { RecentItem.NoteItem(it) } + designs.map { RecentItem.DesignItem(it) })
+        .sortedByDescending { it.updatedAt }
+        .take(limit)
+
 const val TAG_HOME = "homeScreen"
 const val TAG_HOME_CUSTOMIZE = "homeCustomize"
 const val TAG_HOME_TRASH = "homeTrash"
 const val TAG_HOME_TODAY = "homeToday"
+const val TAG_HOME_RECENT = "homeRecent"
 
-/** The landing page: a Today strip and a tile for each hub over a faint sashiko pattern. */
+/**
+ * The landing page: a Today strip and small tiles for each hub over a faint sashiko pattern in the
+ * top 60%, and the latest notes and designs to pick up again in the bottom 40%.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -143,66 +164,69 @@ fun HomeScreen(
     onLookChange: (LookSettings) -> Unit,
     onOpen: (Section) -> Unit,
     onTrash: () -> Unit = {},
+    recent: List<RecentItem> = emptyList(),
+    onResume: (RecentItem) -> Unit = {},
 ) {
     var customizing by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
-    BoxWithConstraints(Modifier.fillMaxSize().background(cs.background).testTag(TAG_HOME)) {
-        val columns = 2
+    Box(Modifier.fillMaxSize().background(cs.background).testTag(TAG_HOME)) {
         val today = todayItems(stats)
-        // Tiles share out the screen's height (within reason) instead of leaving a gap below.
-        val rows = (TILES.size + columns - 1) / columns
-        val header = if (today.isEmpty()) 170.dp else 224.dp
-        val tileHeight = ((maxHeight - header) / rows - 14.dp).coerceIn(160.dp, 380.dp)
+        // Five or six hubs go three across, so the tiles stay small and the split stays 60/40.
+        val columns = if (TILES.size <= 4) 2 else 3
         val pattern = cs.primary.copy(alpha = 0.07f)
         Canvas(Modifier.fillMaxSize()) { drawHomePattern(look.pattern, pattern, 36.dp.toPx()) }
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .safeDrawingPadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(greeting(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = cs.onBackground)
-                    Text(
-                        LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, MMMM d")),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                // The two header tools sit together on one small solid pill, clear of the pattern.
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(cs.surfaceContainerHigh),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onTrash, modifier = Modifier.testTag(TAG_HOME_TRASH)) {
-                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Trash", tint = cs.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { customizing = true }, modifier = Modifier.testTag(TAG_HOME_CUSTOMIZE)) {
-                        Icon(Icons.Filled.Palette, contentDescription = "Customise look", tint = cs.primary)
-                    }
-                }
-            }
-            if (today.isNotEmpty()) TodayStrip(today, onOpen)
-            Spacer(Modifier.height(4.dp))
-            TILES.chunked(columns).forEachIndexed { r, row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    row.forEachIndexed { c, tile ->
-                        Tile(
-                            tile,
-                            subtitle = subtitleFor(tile, stats),
-                            look = look,
-                            onClick = { onOpen(tile.section) },
-                            onChip = onOpen,
-                            height = tileHeight,
-                            // Tiles rise in one after another; a short last row stretches to fill it.
-                            modifier = Modifier.weight(1f).popIn(r * columns + c),
+            Column(Modifier.weight(0.6f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(greeting(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, color = cs.onBackground)
+                        Text(
+                            LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, MMMM d")),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
                         )
                     }
+                    // The two header tools sit together on one small solid pill, clear of the pattern.
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(cs.surfaceContainerHigh),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onTrash, modifier = Modifier.testTag(TAG_HOME_TRASH)) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Trash", tint = cs.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { customizing = true }, modifier = Modifier.testTag(TAG_HOME_CUSTOMIZE)) {
+                            Icon(Icons.Filled.Palette, contentDescription = "Customise look", tint = cs.primary)
+                        }
+                    }
+                }
+                if (today.isNotEmpty()) TodayStrip(today, onOpen)
+                // The tiles share out what's left of the top 60%.
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TILES.chunked(columns).forEachIndexed { r, row ->
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            row.forEachIndexed { c, tile ->
+                                Tile(
+                                    tile,
+                                    subtitle = subtitleFor(tile, stats),
+                                    look = look,
+                                    onClick = { onOpen(tile.section) },
+                                    // Tiles rise in one after another.
+                                    modifier = Modifier.weight(1f).fillMaxHeight().popIn(r * columns + c),
+                                )
+                            }
+                            // A short last row keeps its tiles the same size as the rest.
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            RecentStrip(recent, look, onResume, Modifier.weight(0.4f))
         }
     }
     if (customizing) {
@@ -290,59 +314,126 @@ private fun Modifier.tilePatch(look: LookSettings, tile: HomeTile, scale: Float 
         .stitchedBorder(stitch, Color.White.copy(alpha = 0.6f), inset = 7.dp * scale, radius = (radius - 6.dp * scale).coerceAtLeast(0.dp), scale)
 }
 
-/** A coloured tile with a stitched border, like a sashiko patch, with shortcut chips for its tabs. */
+/** A small coloured tile with a stitched border, like a sashiko patch: icon, name and one line. */
 @Composable
 private fun Tile(
     tile: HomeTile,
     subtitle: String,
     look: LookSettings,
     onClick: () -> Unit,
-    onChip: (Section) -> Unit,
-    height: Dp,
     modifier: Modifier,
 ) {
-    val big = height >= 200.dp
     val source = remember { MutableInteractionSource() }
-    val color = tileColor(look, tile)
     Box(
         modifier
-            .height(height)
             .bounce(source)
             .tilePatch(look, tile)
             .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-            .padding(18.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("hub-${tile.key.lowercase()}"),
     ) {
-        Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(if (big) 44.dp else 34.dp).align(Alignment.TopStart))
-        Column(Modifier.align(Alignment.BottomStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column {
-                Text(tile.label, style = if (big) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
-                Text(subtitle, style = if (big) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), maxLines = 2)
+        Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp).align(Alignment.TopStart))
+        Column(Modifier.align(Alignment.BottomStart)) {
+            Text(tile.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** "Pick up where you left off": the latest notes and designs as cards to swipe through. */
+@Composable
+private fun RecentStrip(items: List<RecentItem>, look: LookSettings, onResume: (RecentItem) -> Unit, modifier: Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().testTag(TAG_HOME_RECENT), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Pick up where you left off", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cs.onBackground)
+        if (items.isEmpty()) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerHigh.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Your latest notes and designs show up here.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
-            if (tile.chips.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tile.chips.forEach { chip ->
-                        val soon = chip.section == null
-                        Text(
-                            chip.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (soon) Color.White else color,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .then(
-                                    if (soon) Modifier.border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(50)).alpha(0.75f)
-                                    else Modifier.background(Color.White.copy(alpha = 0.92f))
-                                )
-                                .clickable(enabled = !soon) { chip.section?.let(onChip) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                .testTag(chip.tag),
-                        )
-                    }
+            return@Column
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            // Cards keep a 3:4 shape from the strip's height, within reason.
+            val cardWidth = (maxHeight * 0.75f).coerceIn(112.dp, 200.dp)
+            LazyRow(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(items, key = { _, r -> (if (r is RecentItem.NoteItem) "n" else "d") + r.id }) { i, item ->
+                    RecentCard(item, look, onClick = { onResume(item) }, modifier = Modifier.width(cardWidth).fillMaxHeight().popIn(i))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RecentCard(item: RecentItem, look: LookSettings, onClick: () -> Unit, modifier: Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val tile = TILES.first { it.key == if (item is RecentItem.NoteItem) "NOTES" else "DESIGNS" }
+    val dye = tileColor(look, tile)
+    val tag = when (item) {
+        is RecentItem.NoteItem -> "recent-note-${item.id}"
+        is RecentItem.DesignItem -> "recent-design-${item.id}"
+    }
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        // A strip of the hub's dye ties the card to its tile.
+        Box(Modifier.fillMaxWidth().height(5.dp).background(dye))
+        when (item) {
+            is RecentItem.NoteItem -> {
+                val title = item.note.title.ifBlank { item.note.body.lineSequence().firstOrNull { it.isNotBlank() } ?: "Untitled note" }
+                Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        item.note.body.trim().removePrefix(title).trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+            is RecentItem.DesignItem -> {
+                DesignThumbnail(item.design, Modifier.weight(1f).fillMaxWidth(), background = cs.surfaceContainerHighest)
+                Text(
+                    item.design.name.ifBlank { "Untitled design" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                )
+            }
+        }
+        Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(tile.icon, null, tint = dye, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(ago(item.updatedAt), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+        }
+    }
+}
+
+/** "just now", "5m ago", "3h ago", "yesterday", then the date. */
+internal fun ago(time: Long, now: Long = System.currentTimeMillis()): String {
+    val minutes = (now - time) / 60_000
+    val zone = java.time.ZoneId.systemDefault()
+    val day = java.time.Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
+    val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "${minutes}m ago"
+        day == today -> "${minutes / 60}h ago"
+        day == today.minusDays(1) -> "yesterday"
+        day.year == today.year -> day.format(DateTimeFormatter.ofPattern("MMM d"))
+        else -> day.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
     }
 }
 

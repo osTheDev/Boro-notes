@@ -302,6 +302,36 @@ class CoverDesignsLayoutTest {
     }
 
     @Test
+    fun fabricMillShufflesAndKeepsASwatch() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designsVm = com.boro.notes.ui.DesignsViewModel(FakeDesignRepository(), notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-mill").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_MILL).assertIsDisplayed()
+        rule.onNodeWithTag("mill-swatch").assertIsDisplayed()
+        val first = designsVm.mill.value!!.current
+        rule.onNodeWithTag("mill-shuffle").performClick()
+        rule.waitForIdle()
+        assertTrue(designsVm.mill.value!!.current != first)
+        rule.onNodeWithTag("mill-history-0").assertExists()
+        rule.onNodeWithTag("mill-keep").performClick()
+        rule.waitForIdle()
+        assertEquals(1, designsVm.swatches.value.size)
+        rule.onNodeWithTag("mill-book-0").assertExists()
+        rule.onNodeWithTag("mill-lock-colours").performClick()
+        rule.waitForIdle()
+        assertTrue(designsVm.mill.value!!.locks.colours)
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_BACK).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_MILL).assertDoesNotExist()
+    }
+
+    @Test
     fun wheelOpensATopWithAnElbowPatch() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())
@@ -408,7 +438,7 @@ class InnerNotesFullScreenTest {
 
         // The app opens on Home; the Notes tile goes to the notes list.
         rule.onNodeWithTag(com.boro.notes.ui.TAG_HOME).assertIsDisplayed()
-        rule.onNodeWithTag("tile-notes").performClick()
+        rule.onNodeWithTag("hub-notes").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("${TAG_NOTE_PREFIX}1").performClick()
         rule.waitForIdle()
@@ -528,7 +558,9 @@ class CoverJournalLayoutTest {
         rule.onNodeWithTag("trash-back").performClick()
         rule.waitForIdle()
 
-        rule.onNodeWithTag("tile-journal").performScrollTo().performClick()
+        rule.onNodeWithTag("navNotes").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_HUB_TAB_JOURNAL).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_JOURNAL).performScrollTo().performClick()
         rule.waitForIdle()
