@@ -408,7 +408,7 @@ class InnerNotesFullScreenTest {
 
         // The app opens on Home; the Notes tile goes to the notes list.
         rule.onNodeWithTag(com.boro.notes.ui.TAG_HOME).assertIsDisplayed()
-        rule.onNodeWithTag("tile-notes").performClick()
+        rule.onNodeWithTag("hub-notes").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("${TAG_NOTE_PREFIX}1").performClick()
         rule.waitForIdle()
@@ -528,7 +528,9 @@ class CoverJournalLayoutTest {
         rule.onNodeWithTag("trash-back").performClick()
         rule.waitForIdle()
 
-        rule.onNodeWithTag("tile-journal").performScrollTo().performClick()
+        rule.onNodeWithTag("navNotes").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_HUB_TAB_JOURNAL).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_JOURNAL).performScrollTo().performClick()
         rule.waitForIdle()
