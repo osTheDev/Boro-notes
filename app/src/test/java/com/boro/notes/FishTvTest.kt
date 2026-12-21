@@ -5,6 +5,9 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.tv.Crop4x3
 import com.boro.notes.tv.CropRect
@@ -205,7 +208,8 @@ class CoverFishTvLayoutTest {
         rule.onNodeWithTag("tv-photo-a").assertIsDisplayed()
         rule.onNodeWithTag("tv-photo-a").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("tv-show-now").performClick()
+        // The sheet sits in its own window, where Robolectric touch offsets can miss: tap through semantics.
+        rule.onNodeWithTag("tv-show-now").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         rule.waitForIdle()
         assertEquals(listOf("a"), api.shown)
     }
