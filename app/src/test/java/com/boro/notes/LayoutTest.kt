@@ -408,7 +408,7 @@ class InnerNotesFullScreenTest {
 
         // The app opens on Home; the Notes tile goes to the notes list.
         rule.onNodeWithTag(com.boro.notes.ui.TAG_HOME).assertIsDisplayed()
-        rule.onNodeWithTag("tile-notes").performClick()
+        rule.onNodeWithTag("hub-notes").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("${TAG_NOTE_PREFIX}1").performClick()
         rule.waitForIdle()
