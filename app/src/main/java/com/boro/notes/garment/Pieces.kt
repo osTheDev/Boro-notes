@@ -66,6 +66,8 @@ data class Piece(
     /** Your own colour (ARGB) instead of the fabric's, and the texture it's drawn with. */
     val colour: Long? = null,
     val weave: com.boro.notes.studio.Weave? = null,
+    /** A fabric from the mill, over the rest. */
+    val swatch: com.boro.notes.studio.Swatch? = null,
     val pattern: Pattern = Pattern.NONE,
     /** Pattern spacing, inches. */
     val spacing: Float = 1.25f,
@@ -84,7 +86,7 @@ data class Piece(
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
 
     /** The piece's own cloth, or null to be cut from the garment's. */
-    val cloth get() = if (fabric == null && colour == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave)
+    val cloth get() = if (fabric == null && colour == null && swatch == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave, swatch)
 }
 
 data class PieceBounds(val minX: Float, val minY: Float, val maxX: Float, val maxY: Float) {

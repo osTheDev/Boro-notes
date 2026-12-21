@@ -79,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.testTag
@@ -122,6 +123,7 @@ fun designsEditorOpen(designsVm: DesignsViewModel, projectsVm: ProjectsViewModel
     designsVm.sketch.collectAsStateWithLifecycle().value != null ||
         designsVm.garment.collectAsStateWithLifecycle().value != null ||
         designsVm.measurements.collectAsStateWithLifecycle().value != null ||
+        designsVm.mill.collectAsStateWithLifecycle().value != null ||
         projectsVm.open.collectAsStateWithLifecycle().value != null ||
         ideasVm.open.collectAsStateWithLifecycle().value != null
 
@@ -159,6 +161,7 @@ private fun DesignsContent(
     val sketch by designsVm.sketch.collectAsStateWithLifecycle()
     val garment by designsVm.garment.collectAsStateWithLifecycle()
     val measuring by designsVm.measurements.collectAsStateWithLifecycle()
+    val millOpen = designsVm.mill.collectAsStateWithLifecycle().value != null
     val project by projectsVm.open.collectAsStateWithLifecycle()
     val idea by ideasVm.open.collectAsStateWithLifecycle()
     val designs by designsVm.all.collectAsStateWithLifecycle()
@@ -175,6 +178,11 @@ private fun DesignsContent(
     val currentIdea = idea
     val currentProject = project
     when {
+        millOpen -> {
+            // The mill sits over whatever is open, so Back returns to it (e.g. the design you're filling).
+            BackHandler { designsVm.closeMill() }
+            FabricMill(designsVm)
+        }
         measuring != null -> {
             BackHandler { designsVm.closeMeasurements() }
             MeasurementsScreen(designsVm)
@@ -200,7 +208,7 @@ private fun DesignsContent(
             )
         }
         else -> Column(Modifier.fillMaxSize().deskPaper(rememberDesk())) {
-            StudioTabs(tab, look, onLookChange, view = if (tab == StudioTab.PATTERN) null else views[tab.name], onView = { views[tab.name] = it }) { tab = it }
+            StudioTabs(tab, look, onLookChange, view = if (tab == StudioTab.PATTERN) null else views[tab.name], onView = { views[tab.name] = it }, onMill = designsVm::openMill) { tab = it }
             when (tab) {
                 StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f), views[tab.name])
                 StudioTab.PATTERN -> PatternComingSoon(Modifier.weight(1f))
@@ -219,6 +227,7 @@ private fun StudioTabs(
     onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit,
     view: ShelfView?,
     onView: (ShelfView) -> Unit,
+    onMill: () -> Unit = {},
     onPick: (StudioTab) -> Unit,
 ) {
     val desk = rememberDesk()
@@ -230,6 +239,8 @@ private fun StudioTabs(
             // The page's view (tiles or list, big or small) and the desk paper for all of Designs, right in the tab bar.
             Row(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides desk.onCard) {
+                    // The fabric mill: roll random cloth for ideas.
+                    ToolButton(Icons.Filled.Casino, "Fabric mill", "studio-mill", onClick = onMill)
                     if (view != null) {
                         ToolPopup(view.icon, "View", "studio-view") { close ->
                             ShelfViewChoices(view) { onView(it); close() }

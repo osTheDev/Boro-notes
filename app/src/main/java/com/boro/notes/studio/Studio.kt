@@ -1013,7 +1013,7 @@ object Pad {
 }
 
 /** A soft fabric colour: [base], with an optional woven stripe (hickory), drawn with a [weave] texture. */
-data class Fabric(val name: String, val base: Long, val stripe: Long? = null, val weave: Weave = Weave.TWILL)
+data class Fabric(val name: String, val base: Long, val stripe: Long? = null, val weave: Weave = Weave.TWILL, val swatch: Swatch? = null)
 
 /** The texture a fabric fill is drawn with. */
 @Serializable
@@ -1034,7 +1034,9 @@ enum class Weave(val label: String) {
  * The cloth to draw: fabric [index] (into [FABRICS]), recoloured with your own [colour] (ARGB) if
  * set (a stripe goes, it's a plain colour then), and drawn with [weave]; null with neither.
  */
-fun cloth(index: Int?, colour: Long? = null, weave: Weave? = null): Fabric? {
+fun cloth(index: Int?, colour: Long? = null, weave: Weave? = null, swatch: Swatch? = null): Fabric? {
+    // A milled swatch carries its own colours and texture.
+    if (swatch != null) return Fabric(swatch.name.ifBlank { swatch.motif.label }, swatch.ground or 0xFF000000, null, swatch.weave, swatch)
     val f = index?.let { FABRICS.getOrNull(it) }
     if (f == null && colour == null) return null
     val base = f ?: FABRICS[0]

@@ -83,6 +83,25 @@ class PrefsProfileStore(context: android.content.Context) : ProfileStore {
     override fun save(json: String) { prefs.edit().putString("profiles", json).apply() }
 }
 
+/** Your swatch book from the fabric mill (SharedPreferences, like measurement profiles). */
+class PrefsSwatchStore(context: android.content.Context) : ProfileStore {
+    private val prefs = context.getSharedPreferences("mill", android.content.Context.MODE_PRIVATE)
+    override fun load(): String? = prefs.getString("swatches", null)
+    override fun save(json: String) { prefs.edit().putString("swatches", json).apply() }
+}
+
+/** The fabric mill: the roll on the loom, the last few rolls, and what a shuffle keeps. */
+data class MillState(
+    val current: com.boro.notes.studio.Swatch,
+    /** Earlier rolls, newest first, to step back to. */
+    val history: List<com.boro.notes.studio.Swatch> = emptyList(),
+    val locks: com.boro.notes.studio.Locks = com.boro.notes.studio.Locks(),
+    /** Only woven or only knit textures (null = either). */
+    val base: com.boro.notes.studio.Base? = null,
+    /** Only this colour harmony (null = any). */
+    val harmony: com.boro.notes.studio.Harmony? = null,
+)
+
 class InMemoryProfileStore(var saved: String? = null) : ProfileStore {
     override fun load(): String? = saved
     override fun save(json: String) { saved = json }
@@ -116,7 +135,100 @@ class DesignsViewModel(
     private val notes: NoteRepository,
     private val savedState: SavedStateHandle,
     private val profileStore: ProfileStore = InMemoryProfileStore(),
+    private val swatchStore: ProfileStore = InMemoryProfileStore(),
+    private val random: kotlin.random.Random = kotlin.random.Random.Default,
 ) : ViewModel() {
+
+    private val _swatches = MutableStateFlow(com.boro.notes.studio.Loom.decode(swatchStore.load()))
+    /** Your swatch book: fabrics kept from the mill, newest first. They show in every fill popup. */
+    val swatches: StateFlow<List<com.boro.notes.studio.Swatch>> = _swatches.asStateFlow()
+
+    private val _mill = MutableStateFlow<MillState?>(null)
+    /** The fabric mill, while it's open. */
+    val mill: StateFlow<MillState?> = _mill.asStateFlow()
+    private var lastMill: MillState? = null
+
+    private val _pendingFill = MutableStateFlow<com.boro.notes.studio.Swatch?>(null)
+    /** A swatch sent from the mill to the open design's Fill tool. */
+    val pendingFill: StateFlow<com.boro.notes.studio.Swatch?> = _pendingFill.asStateFlow()
+
+    /** Opens the mill where you left it (or on a fresh roll). */
+    fun openMill() {
+        _mill.value = lastMill ?: MillState(com.boro.notes.studio.Loom.roll(random))
+    }
+
+    fun closeMill() {
+        lastMill = _mill.value ?: lastMill
+        _mill.value = null
+    }
+
+    private fun updateMill(change: (MillState) -> MillState) {
+        _mill.value = _mill.value?.let(change)
+    }
+
+    /** A new roll, keeping what's locked; the old one goes into the history. */
+    fun shuffle() = updateMill { m ->
+        val next = com.boro.notes.studio.Loom.roll(random, m.current, m.locks, m.base, m.harmony)
+        m.copy(current = next, history = (listOf(m.current) + m.history).take(MILL_HISTORY))
+    }
+
+    /** Back to an earlier roll (the current one joins the history). */
+    fun pickRoll(s: com.boro.notes.studio.Swatch) = updateMill { m ->
+        m.copy(current = s, history = (listOf(m.current) + m.history.filterNot { it == s }).take(MILL_HISTORY))
+    }
+
+    fun setLocks(locks: com.boro.notes.studio.Locks) = updateMill { it.copy(locks = locks) }
+    fun setMillBase(base: com.boro.notes.studio.Base?) = updateMill { m ->
+        // Switching to knit (or woven) moves the roll onto a texture of that kind straight away.
+        val cur = m.current
+        val weave = if (base == null || cur.base == base) cur.weave else base.weaves()[random.nextInt(base.weaves().size)]
+        m.copy(base = base, current = cur.copy(weave = weave))
+    }
+    fun setMillHarmony(h: com.boro.notes.studio.Harmony?) = updateMill { it.copy(harmony = h) }
+
+    /** Changes the roll in place (texture, motif, scale, one colour...). */
+    fun editRoll(change: (com.boro.notes.studio.Swatch) -> com.boro.notes.studio.Swatch) = updateMill { it.copy(current = change(it.current)) }
+
+    /** Keeps [s] in the swatch book (once); returns the kept copy. */
+    fun keepSwatch(s: com.boro.notes.studio.Swatch): com.boro.notes.studio.Swatch {
+        val list = _swatches.value
+        list.firstOrNull { it.copy(id = "") == s.copy(id = "") }?.let { return it }
+        val id = "s" + ((list.mapNotNull { it.id.removePrefix("s").toIntOrNull() }.maxOrNull() ?: 0) + 1)
+        val kept = s.copy(id = id)
+        saveSwatches(listOf(kept) + list)
+        if (_mill.value?.current == s) updateMill { it.copy(current = kept) }
+        return kept
+    }
+
+    fun renameSwatch(id: String, name: String) {
+        saveSwatches(_swatches.value.map { if (it.id == id) it.copy(name = name) else it })
+        updateMill { m -> if (m.current.id == id) m.copy(current = m.current.copy(name = name)) else m }
+    }
+
+    fun deleteSwatch(id: String) {
+        saveSwatches(_swatches.value.filterNot { it.id == id })
+        updateMill { m -> if (m.current.id == id) m.copy(current = m.current.copy(id = "")) else m }
+    }
+
+    private fun saveSwatches(list: List<com.boro.notes.studio.Swatch>) {
+        _swatches.value = list
+        swatchStore.save(com.boro.notes.studio.Loom.encode(list))
+    }
+
+    /** Keeps [s], closes the mill and hands it to the open design's Fill tool. */
+    fun fillWith(s: com.boro.notes.studio.Swatch) {
+        val kept = keepSwatch(s)
+        closeMill()
+        _pendingFill.value = kept
+    }
+
+    fun consumePendingFill() { _pendingFill.value = null }
+
+    /** A random fabric for the Fill tool, straight from the mill's settings (not kept until you use it). */
+    fun rollFill(): com.boro.notes.studio.Swatch {
+        val m = _mill.value ?: lastMill
+        return com.boro.notes.studio.Loom.roll(random, null, com.boro.notes.studio.Locks(), m?.base, m?.harmony)
+    }
 
     private val _profiles = MutableStateFlow(Profiles.decode(profileStore.load()))
     /** Your measurement profiles; the first is used for new garments. */
@@ -762,10 +874,16 @@ class DesignsViewModel(
         private const val MAX_UNDO = 100
         private const val KEY_OPEN_ID = "designOpenId"
         private const val KEY_FILTER = "designStageFilter"
+        const val MILL_HISTORY = 12
 
-        fun factory(designs: DesignRepository, notes: NoteRepository, profiles: ProfileStore = InMemoryProfileStore()): ViewModelProvider.Factory =
+        fun factory(
+            designs: DesignRepository,
+            notes: NoteRepository,
+            profiles: ProfileStore = InMemoryProfileStore(),
+            swatches: ProfileStore = InMemoryProfileStore(),
+        ): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { DesignsViewModel(designs, notes, createSavedStateHandle(), profiles) }
+                initializer { DesignsViewModel(designs, notes, createSavedStateHandle(), profiles, swatches) }
             }
     }
 }
