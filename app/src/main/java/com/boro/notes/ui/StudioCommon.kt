@@ -70,6 +70,7 @@ import com.boro.notes.studio.Weave
 import com.boro.notes.studio.PadStroke
 import com.boro.notes.studio.SketchPad
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.pow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -133,7 +134,10 @@ fun StoredImage(file: String?, modifier: Modifier, contentScale: ContentScale = 
 }
 
 /** Fills [path] with [fabric]: a soft solid colour with a fine twill grain (and woven stripes for hickory). */
-fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
+fun DrawScope.fillFabric(path: Path, fabric: Fabric, rawUnit: Float) {
+    // Texture tiles come in a few sizes only (steps of about a fifth), so pinching to zoom reuses
+    // cached tiles instead of making new bitmaps every frame.
+    val unit = tileUnit(rawUnit)
     val base = Color(fabric.base)
     drawPath(path, base)
     fabric.swatch?.let { s ->
@@ -161,6 +165,12 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
         }
         drawWeave(r, fabric.weave, base, unit)
     }
+}
+
+/** [u] snapped to quarter steps on a doubling scale (…, 1, 1.19, 1.41, 1.68, 2, …). */
+internal fun tileUnit(u: Float): Float {
+    val q = kotlin.math.round(kotlin.math.log2(u.coerceIn(0.05f, 64f)) * 4f)
+    return 2f.pow(q / 4f)
 }
 
 /** A milled tile drawn as a bitmap, kept for the next frame (it only changes with the swatch or the cell size). */
