@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http is allowed only to the Fish Network Pi on home Wi-Fi (FISH_BASE in tv/FishApi.kt).
+  Everything else stays https-only.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">Fish-Network.local</domain>
+        <domain includeSubdomains="false">fish-network.local</domain>
+    </domain-config>
+</network-security-config>

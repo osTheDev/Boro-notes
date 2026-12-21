@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Tv
 import com.boro.notes.ui.theme.LookSettings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -105,6 +106,8 @@ enum class Section(val label: String, val icon: ImageVector) {
     TASKS("Tasks", Icons.Filled.TaskAlt),
     JOURNAL("Journal", Icons.Filled.AutoStories),
     TAROT("Cards", Icons.Filled.Style),
+    /** Fish Network, the Pi TV: its own Home tile, not a bar spot. */
+    TV("Fish Network", Icons.Filled.Tv),
 }
 
 /**
@@ -112,7 +115,7 @@ enum class Section(val label: String, val icon: ImageVector) {
  * New features go into a hub as a tab, so the bar never grows past five.
  */
 enum class Hub(val label: String, val icon: ImageVector, val tag: String, val sections: List<Section>) {
-    HOME("Home", Icons.Filled.Home, "navHome", listOf(Section.HOME)),
+    HOME("Home", Icons.Filled.Home, "navHome", listOf(Section.HOME, Section.TV)),
     NOTES("Notes", Icons.Filled.EditNote, "navNotes", listOf(Section.NOTES, Section.JOURNAL)),
     DESIGNS("Designs", Icons.Filled.Checkroom, "navDesigns", listOf(Section.DESIGNS)),
     TASKS("Tasks", Icons.Filled.TaskAlt, "navTasks", listOf(Section.TASKS)),
@@ -135,6 +138,7 @@ fun BoroRoot(
     tarotVm: TarotViewModel = androidx.compose.runtime.remember { TarotViewModel(InMemoryTarotStore()) },
     look: LookSettings = LookSettings(),
     onLookChange: (LookSettings) -> Unit = {},
+    tvVm: FishTvViewModel = androidx.compose.runtime.remember { FishTvViewModel(com.boro.notes.tv.HttpFishApi()) },
 ) {
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     // The tab last used in each hub, so tapping the hub returns to it.
@@ -145,9 +149,20 @@ fun BoroRoot(
     }
     val goHub = { h: Hub ->
         when {
-            h == section.hub -> Unit
+            h == section.hub && h != Hub.HOME -> Unit
             h == Hub.NOTES -> section = lastNotesTab
+            h == Hub.HOME -> section = Section.HOME
             else -> section = h.sections.first()
+        }
+    }
+    // Sent to the TV from a painting outside the TV screen: say how it went with a toast.
+    val tvMessage by tvVm.message.collectAsStateWithLifecycle()
+    val toastContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(tvMessage, section) {
+        val m = tvMessage
+        if (m != null && section != Section.TV) {
+            android.widget.Toast.makeText(toastContext, m, android.widget.Toast.LENGTH_SHORT).show()
+            tvVm.consumeMessage()
         }
     }
     var trashOpen by rememberSaveable { mutableStateOf(false) }
@@ -180,7 +195,9 @@ fun BoroRoot(
         val wide = maxWidth >= TWO_PANE_MIN_WIDTH
         // Every screen ends at the top of the keyboard, so whatever is being typed in can sit just
         // above it (see liftAboveKeyboard).
+        val sendToTv = remember(tvVm) { { jpeg: ByteArray, caption: String, show: Boolean -> tvVm.addPhoto(jpeg, caption, "", show) } }
         val content = @Composable { modifier: Modifier ->
+            androidx.compose.runtime.CompositionLocalProvider(LocalSendToTv provides sendToTv) {
             Box(modifier.imePadding()) {
                 when (section) {
                     Section.HOME -> {
@@ -216,7 +233,9 @@ fun BoroRoot(
                     Section.DESIGNS -> DesignsScreen(designsVm, notesVm, wide, projectsVm, ideasVm, look, onLookChange)
                     Section.TASKS -> TasksScreen(tasksVm, wide)
                     Section.TAROT -> TarotScreen(tarotVm, wide)
+                    Section.TV -> FishTvScreen(tvVm, ideasVm, wide)
                 }
+            }
             }
         }
 
@@ -267,12 +286,15 @@ fun BoroRoot(
         } else {
             // The bottom bar steps aside while typing, so the field gets the space right above the keys.
             val typing = keyboardUp()
+            val ideaOpen = ideasVm.open.collectAsStateWithLifecycle().value != null
             // Full-screen editors hide the bar so the note or canvas gets the whole cover screen.
             val showBar = when (section) {
                 Section.NOTES -> !noteOpen
                 Section.DESIGNS -> !sketchOpen
                 // An open book gets the whole cover screen (closed cover or pages).
                 Section.JOURNAL -> !bookOpen
+                // A painting for the TV gets the whole cover screen too.
+                Section.TV -> !ideaOpen
                 Section.HOME, Section.TASKS, Section.TAROT -> true
             } && !typing
             Column(Modifier.fillMaxSize()) {
