@@ -143,7 +143,7 @@ const val TAG_IDEA_PREFIX = "idea-"
 
 /** The Sketch tab: a grid of quick ideas (sketches and collages), filtered by collection. */
 @Composable
-fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = Modifier) {
+fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = Modifier, view: ShelfView = ShelfView.MEDIUM) {
     val shown by vm.shown.collectAsStateWithLifecycle()
     val all by vm.ideas.collectAsStateWithLifecycle()
     val collections by vm.collections.collectAsStateWithLifecycle()
@@ -184,34 +184,53 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(150.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    columns = view.columns,
+                    contentPadding = SHELF_PADDING,
+                    horizontalArrangement = Arrangement.spacedBy(view.spacing),
+                    verticalArrangement = Arrangement.spacedBy(view.spacing),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(shown, key = { it.id }) { idea ->
-                        Column(
-                            Modifier
-                                .paperCard(desk)
-                                .clickable { vm.openIdea(idea.id) }
-                                .testTag("$TAG_IDEA_PREFIX${idea.id}"),
-                        ) {
-                            IdeaThumbnail(idea, all, designs, Modifier.fillMaxWidth().aspectRatio(if (idea.kind == IdeaKind.SKETCH) 0.75f else 1f))
-                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        val kindIcon = when { idea.isPaint -> Icons.Filled.Palette; idea.kind == IdeaKind.SKETCH -> Icons.Filled.Brush; else -> Icons.Filled.Dashboard }
+                        val title = idea.title.ifBlank { idea.kindName }
+                        if (view.isList) {
+                            ShelfRow(view, title, "$TAG_IDEA_PREFIX${idea.id}", onOpen = { vm.openIdea(idea.id) },
+                                thumb = { IdeaThumbnail(idea, all, designs, it) }) { small ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        when { idea.isPaint -> Icons.Filled.Palette; idea.kind == IdeaKind.SKETCH -> Icons.Filled.Brush; else -> Icons.Filled.Dashboard }, null,
-                                        tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp),
-                                    )
+                                    Icon(kindIcon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        idea.title.ifBlank { idea.kindName },
-                                        style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        listOfNotNull(idea.kindName, idea.collection).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (idea.note.isNotBlank()) {
-                                    Text(idea.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!small && idea.note.isNotBlank()) {
+                                    Text(idea.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (!small) Text(editedLabel(idea.updatedAt), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                        } else {
+                            val tiny = view == ShelfView.SMALL
+                            Column(
+                                Modifier
+                                    .paperCard(desk)
+                                    .clickable { vm.openIdea(idea.id) }
+                                    .testTag("$TAG_IDEA_PREFIX${idea.id}"),
+                            ) {
+                                IdeaThumbnail(idea, all, designs, Modifier.fillMaxWidth().aspectRatio(if (idea.kind == IdeaKind.SKETCH) 0.75f else 1f))
+                                Column(Modifier.padding(horizontal = if (tiny) 6.dp else 10.dp, vertical = if (tiny) 4.dp else 6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(kindIcon, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(if (tiny) 12.dp else 14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            title,
+                                            style = if (tiny) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (!tiny && idea.note.isNotBlank()) {
+                                        Text(idea.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = if (view == ShelfView.LARGE) 2 else 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }

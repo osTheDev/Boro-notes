@@ -163,6 +163,7 @@ private fun DesignsContent(
     val idea by ideasVm.open.collectAsStateWithLifecycle()
     val designs by designsVm.all.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(StudioTab.DESIGNS) }
+    val views = rememberShelfViews()
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         designsVm.flush()
         projectsVm.flush()
@@ -199,12 +200,12 @@ private fun DesignsContent(
             )
         }
         else -> Column(Modifier.fillMaxSize().deskPaper(rememberDesk())) {
-            StudioTabs(tab, look, onLookChange) { tab = it }
+            StudioTabs(tab, look, onLookChange, view = if (tab == StudioTab.PATTERN) null else views[tab.name], onView = { views[tab.name] = it }) { tab = it }
             when (tab) {
-                StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f))
+                StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f), views[tab.name])
                 StudioTab.PATTERN -> PatternComingSoon(Modifier.weight(1f))
-                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f))
-                StudioTab.PROJECTS -> ProjectsList(projectsVm, Modifier.weight(1f))
+                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f), views[tab.name])
+                StudioTab.PROJECTS -> ProjectsList(projectsVm, Modifier.weight(1f), views[tab.name])
             }
         }
     }
@@ -216,6 +217,8 @@ private fun StudioTabs(
     tab: StudioTab,
     look: com.boro.notes.ui.theme.LookSettings,
     onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit,
+    view: ShelfView?,
+    onView: (ShelfView) -> Unit,
     onPick: (StudioTab) -> Unit,
 ) {
     val desk = rememberDesk()
@@ -224,9 +227,14 @@ private fun StudioTabs(
         selected = tab.ordinal,
         onPick = { onPick(StudioTab.entries[it]) },
         trailing = {
-            // The desk paper for all of Designs: tint, grid and grain, right in the tab bar.
-            Box(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
+            // The page's view (tiles or list, big or small) and the desk paper for all of Designs, right in the tab bar.
+            Row(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides desk.onCard) {
+                    if (view != null) {
+                        ToolPopup(view.icon, "View", "studio-view") { close ->
+                            ShelfViewChoices(view) { onView(it); close() }
+                        }
+                    }
                     ToolPopup(Icons.Filled.Texture, "Desk paper", "studio-desk", accent = desk.paper) { _ ->
                         DeskSettings(look, onLookChange)
                     }
@@ -252,9 +260,9 @@ private fun PatternComingSoon(modifier: Modifier) {
     }
 }
 
-/** Designs as a grid of thumbnails, newest first. */
+/** Designs, newest first, as tiles or a list in the picked [view]. */
 @Composable
-private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
+private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier, view: ShelfView = ShelfView.MEDIUM) {
     val all by vm.all.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
     val desk = rememberDesk()
@@ -263,33 +271,50 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
             EmptyDesigns(Modifier.fillMaxSize())
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = view.columns,
+                contentPadding = SHELF_PADDING,
+                horizontalArrangement = Arrangement.spacedBy(view.spacing),
+                verticalArrangement = Arrangement.spacedBy(view.spacing),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 gridItems(all, key = { it.id }) { design ->
-                    Column(
-                        Modifier
-                            .paperCard(desk)
-                            .clickable { vm.open(design.id) }
-                            .testTag("$TAG_DESIGN_PREFIX${design.id}"),
-                    ) {
-                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f), background = Color.Transparent)
-                        Text(
-                            design.name.ifBlank { "Untitled design" },
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
+                    val name = design.name.ifBlank { "Untitled design" }
+                    if (view.isList) {
+                        ShelfRow(view, name, "$TAG_DESIGN_PREFIX${design.id}", onOpen = { vm.open(design.id) },
+                            thumb = { DesignThumbnail(design, it, background = Color.Transparent) }) { small ->
+                            Text(designKind(design), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!small) Text(editedLabel(design.updatedAt), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    } else {
+                        Column(
+                            Modifier
+                                .paperCard(desk)
+                                .clickable { vm.open(design.id) }
+                                .testTag("$TAG_DESIGN_PREFIX${design.id}"),
+                        ) {
+                            DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f), background = Color.Transparent)
+                            Text(
+                                name,
+                                style = if (view == ShelfView.SMALL) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = if (view == ShelfView.SMALL) 6.dp else 10.dp, vertical = if (view == ShelfView.SMALL) 4.dp else 8.dp),
+                            )
+                        }
                     }
                 }
             }
         }
         NewDesignFab(vm)
     }
+}
+
+/** What a design is, for list rows: the garment's name, or "Sketch" for an old freehand design. */
+@Composable
+private fun designKind(design: Design): String = remember(design.shapes) {
+    if (com.boro.notes.garment.Garments.isGarment(design.shapes)) {
+        com.boro.notes.garment.Garments.decode(design.shapes)?.let { g -> runCatching { com.boro.notes.garment.Garments.name(g.kind, g.fit) }.getOrNull() } ?: "Garment"
+    } else "Sketch"
 }
 
 /** One spoke of the + wheel. */
