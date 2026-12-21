@@ -2,6 +2,7 @@ package com.boro.notes.ui
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import com.boro.notes.studio.weaves
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -181,7 +182,7 @@ class DesignsViewModel(
     fun setMillBase(base: com.boro.notes.studio.Base?) = updateMill { m ->
         // Switching to knit (or woven) moves the roll onto a texture of that kind straight away.
         val cur = m.current
-        val weave = if (base == null || cur.base == base) cur.weave else base.weaves()[random.nextInt(base.weaves().size)]
+        val weave = if (base == null || cur.base == base) cur.weave else base.weaves().let { w -> w[random.nextInt(w.size)] }
         m.copy(base = base, current = cur.copy(weave = weave))
     }
     fun setMillHarmony(h: com.boro.notes.studio.Harmony?) = updateMill { it.copy(harmony = h) }

@@ -82,6 +82,7 @@ import com.boro.notes.studio.Motif
 import com.boro.notes.studio.Swatch
 import com.boro.notes.studio.cloth
 import com.boro.notes.studio.hex
+import com.boro.notes.studio.weaves
 
 const val TAG_MILL = "fabricMill"
 
@@ -145,12 +146,14 @@ fun FabricMill(vm: DesignsViewModel) {
             // The swatch itself, cut with pinking shears. Tap it for another.
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 val wide = maxWidth > maxHeight * 1.1f
+                val sideW = maxWidth * 0.32f
+                val stripH = maxHeight * 0.26f
                 if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     SwatchCut(s, Modifier.weight(1f).fillMaxSize()) { vm.shuffle() }
-                    TryOn(s, profile, Modifier.width(maxWidth * 0.32f).fillMaxSize(), vertical = true)
+                    TryOn(s, profile, Modifier.width(sideW).fillMaxSize(), vertical = true)
                 } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SwatchCut(s, Modifier.weight(1f).fillMaxWidth()) { vm.shuffle() }
-                    TryOn(s, profile, Modifier.fillMaxWidth().height(maxHeight * 0.26f), vertical = false)
+                    TryOn(s, profile, Modifier.fillMaxWidth().height(stripH), vertical = false)
                 }
             }
 
