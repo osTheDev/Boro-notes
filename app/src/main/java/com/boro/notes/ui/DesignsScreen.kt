@@ -307,10 +307,12 @@ private fun NewDesignFab(vm: DesignsViewModel) {
     var picked by remember { mutableStateOf<Pair<com.boro.notes.garment.GarmentKind, com.boro.notes.garment.Fit>?>(null) }
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
-    val garments = remember(profiles) {
-        com.boro.notes.garment.GarmentKind.entries.flatMap { kind ->
+    // Bottoms or tops: the wheel shows one family at a time so each garment stays big.
+    var tops by rememberSaveable { mutableStateOf(false) }
+    val garments = remember(profiles, tops) {
+        com.boro.notes.garment.GarmentKind.entries.filter { it.top == tops }.flatMap { kind ->
             kind.fits.map { fit ->
-                WheelItem("wheel-${kind.name}-${fit.name}", com.boro.notes.garment.Garments.name(kind, fit),
+                WheelItem("wheel-${kind.name}-${fit.name}", if (kind.top) kind.short else com.boro.notes.garment.Garments.name(kind, fit),
                     com.boro.notes.garment.Garments.create(kind, fit, profiles.firstOrNull())) { picked = kind to fit }
             }
         }
@@ -353,7 +355,23 @@ private fun NewDesignFab(vm: DesignsViewModel) {
                 val rad = Math.toRadians(a.toDouble())
                 Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
             }
-            (place(garments, 250f, 180f, 270f) + place(inner, 112f, 195f, 255f)).forEach { (item, dx, dy) ->
+            // Tops are six, so they sit on two rings.
+            val spokes = if (garments.size > 4) place(garments.take(3), 190f, 180f, 270f) + place(garments.drop(3), 290f, 210f, 250f)
+            else place(garments, 250f, 180f, 270f)
+            Row(
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp).clip(RoundedCornerShape(50)).background(cs.surfaceContainerHigh).padding(4.dp),
+            ) {
+                listOf(false to "Bottoms", true to "Tops").forEach { (t, label) ->
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (tops == t) cs.onPrimary else cs.onSurface,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (tops == t) cs.primary else Color.Transparent)
+                            .clickable { tops = t }.padding(horizontal = 18.dp, vertical = 10.dp).testTag(if (t) "wheel-tops" else "wheel-bottoms"),
+                    )
+                }
+            }
+            (spokes + place(inner, 112f, 195f, 255f)).forEach { (item, dx, dy) ->
                 val big = item.garment != null
                 val disc = if (big) 92.dp else 60.dp
                 // Centred on the + button's centre, then pushed out along its spoke.

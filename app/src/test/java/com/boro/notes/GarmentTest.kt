@@ -377,4 +377,141 @@ class GarmentTest {
         val round = Pieces.makeRound(jean, "r")
         assertEquals(round.pts().size + 1, Pieces.insertPoint(round, round.pts()[0], 0.3f)!!.pts().size)
     }
+
+    private val upper = Profile("u", "Me", mapOf("chest" to 40f, "shoulder" to 18f, "backLength" to 18f, "armLength" to 25f, "bicep" to 13f, "wrist" to 7f, "neck" to 15.5f))
+    private val tops = GarmentKind.entries.filter { it.top }
+
+    @Test
+    fun everyTopIsGeneratedFromTheUpperBody() {
+        assertEquals(6, tops.size)
+        for (k in tops) {
+            val g = Garments.create(k, Fit.STRAIGHT, upper)
+            assertEquals(Fit.BASIC, g.fit)
+            val d = Garments.dims(g)
+            assertEquals(k, d.kind)
+            assertTrue("$k chest has ease", d.chest > 20f)
+            assertTrue("$k chest line above the hem", d.chestLine < d.length)
+            for (side in GarmentSide.entries) {
+                val dr = Garments.draw(g, side)
+                val outline = dr.lines.single { it.kind == LineKind.OUTLINE }
+                val xs = outline.pts.map { it.x }
+                // Symmetric, and the hem's middle is at the body length (a long sleeve may hang lower).
+                assertEquals("$k $side", xs.max(), -xs.min(), 0.01f)
+                assertTrue(outline.pts.any { abs(it.x) < 0.01f && abs(it.y - d.length) < 0.01f })
+                assertTrue(dr.lines.any { it.kind == LineKind.GUIDE && it.label == "Chest" })
+                assertTrue(dr.bounds.width > d.chest)
+            }
+            assertEquals(g, Garments.decode(Garments.encode(g)))
+            // The sizes menu types into tweaks like the jeans do.
+            Garments.sizes(k).forEach { s ->
+                val v = d.get(s.key)
+                val t = Garments.setSize(g, s.key, v - 0.5f)
+                assertEquals("$k ${s.key}", v - 0.5f, Garments.dims(t).get(s.key), 0.01f)
+            }
+            assertTrue(Garments.featureToggles(k).isNotEmpty())
+            assertEquals(Landmark.CHEST, Garments.mainLandmark(k))
+        }
+        // Sleeves: long ones reach past the wrist, short ones don't; the vest has none.
+        val shirt = Garments.dims(Garments.create(GarmentKind.SHIRT_LONG, Fit.BASIC, upper))
+        val short = Garments.dims(Garments.create(GarmentKind.SHIRT_SHORT, Fit.BASIC, upper))
+        val vest = Garments.dims(Garments.create(GarmentKind.CHORE_VEST, Fit.BASIC, upper))
+        assertTrue(shirt.sleeve > 24f && short.sleeve < 12f)
+        assertTrue(Garments.sizes(GarmentKind.CHORE_VEST).none { it.key == "sleeve" })
+        assertEquals(0f, vest.sleeve, 0f)
+        // A cropped type one is shorter than a Detroit, which is shorter than a shirt.
+        val type1 = Garments.dims(Garments.create(GarmentKind.TYPE_ONE, Fit.BASIC, upper))
+        val detroit = Garments.dims(Garments.create(GarmentKind.DETROIT, Fit.BASIC, upper))
+        assertTrue(type1.length < detroit.length && detroit.length < shirt.length)
+    }
+
+    @Test
+    fun topsSurviveSillyTypedSizes() {
+        for (k in tops) for (v in listOf(0f, 1f, 3f, 100f)) {
+            var g = Garments.create(k, Fit.BASIC, upper)
+            Garments.sizes(k).forEach { g = Garments.setSize(g, it.key, v) }
+            GarmentSide.entries.forEach { Garments.draw(g, it) }
+            Pieces.add(g, GarmentSide.FRONT, PieceKind.PATCH)
+            Pieces.addRound(g, GarmentSide.FRONT)
+        }
+    }
+
+    @Test
+    fun topsTakePiecesAndFeatures() {
+        val shirt = Garments.create(GarmentKind.SHIRT_LONG, Fit.BASIC, upper)
+        val d = Garments.dims(shirt)
+        // A patch pocket lands on the chest, on the body.
+        val (g1, id) = Pieces.add(shirt, GarmentSide.FRONT, PieceKind.PATCH)
+        val pocket = g1.front.pieces.single { it.id == id }
+        val b = Pieces.bounds(pocket)
+        assertTrue(b.minY < d.chestLine && b.maxY > d.chestLine - 1f)
+        assertTrue(b.minX > d.neck / 2 - 0.5f && b.maxX < d.chest / 2)
+        assertEquals(Side4.TOP, pocket.opening)
+        // Placed by number from the chest line.
+        val placed = Pieces.setTopFrom(pocket, d, Landmark.CHEST, 3f)
+        assertEquals(3f, Pieces.topFrom(placed, d, Landmark.CHEST), 0.01f)
+        // Elbow patches go on both long sleeves, outside the body; not on short sleeves or a vest.
+        val (g2, eid) = Pieces.addElbow(shirt, GarmentSide.FRONT)!!
+        val elbow = g2.front.pieces.single { it.id == eid }
+        assertTrue(elbow.mirror)
+        assertTrue(Pieces.bounds(elbow).centre.x > d.chest / 2)
+        assertNull(Pieces.addElbow(Garments.create(GarmentKind.SHIRT_SHORT, Fit.BASIC, upper), GarmentSide.FRONT))
+        assertNull(Pieces.addElbow(Garments.create(GarmentKind.CHORE_VEST, Fit.BASIC, upper), GarmentSide.FRONT))
+        // A dragged point snaps onto the side seam.
+        val sideX = Garments.xAt(Garments.seams(d).first(), d.waistLine)
+        val snapped = Pieces.snapPoint(Pt(sideX - 0.2f, d.waistLine), emptyList(), shirt, 0.5f)
+        assertEquals(sideX, snapped.x, 0.05f)
+        // Features change the drawing: no pocket, no dots on the front but the buttons.
+        val front = Garments.draw(shirt, GarmentSide.FRONT)
+        val plain = Garments.draw(shirt.copy(features = shirt.features.copy(chestPocket = false)), GarmentSide.FRONT)
+        assertTrue(plain.lines.size < front.lines.size)
+        val hoodie = Garments.create(GarmentKind.HOODIE, Fit.BASIC, upper)
+        val hooded = Garments.draw(hoodie, GarmentSide.FRONT).bounds
+        val bare = Garments.draw(hoodie.copy(features = hoodie.features.copy(hood = false)), GarmentSide.FRONT).bounds
+        assertTrue(hooded.minY < bare.minY - 5f)
+        // Base fills work on a top's panels: the hoodie's kangaroo pocket is its own panel.
+        val kd = Garments.dims(hoodie)
+        val inPocket = Pt(0f, kd.length - 2.5f - 3f)
+        val panel = Garments.panel(hoodie, GarmentSide.FRONT, inPocket)
+        assertNotNull(panel)
+        assertTrue(Pieces.bounds(panel!!).height < 9f)
+    }
+
+    @Test
+    fun fillsTakeYourOwnColourAndTexture() {
+        // Hex in and out, short forms, rubbish rejected.
+        assertEquals(0xFF1E2A47, com.boro.notes.studio.parseHex("#1e2a47"))
+        assertEquals(0xFFAABBCC, com.boro.notes.studio.parseHex("abc"))
+        assertNull(com.boro.notes.studio.parseHex("#12345"))
+        assertNull(com.boro.notes.studio.parseHex("#zzzzzz"))
+        assertEquals("#1E2A47", com.boro.notes.studio.hex(0xFF1E2A47))
+        // Lots of distinct swatches, all opaque.
+        val sw = com.boro.notes.studio.SWATCHES
+        assertTrue(sw.size >= 80)
+        assertTrue(sw.distinct().size > sw.size - 4)
+        assertTrue(sw.all { it ushr 24 == 0xFFL })
+        // A custom colour replaces the fabric's (and its stripe); the texture is kept.
+        val hickory = com.boro.notes.studio.cloth(5, 0xFF990000, com.boro.notes.studio.Weave.CORDUROY)!!
+        assertEquals(0xFF990000, hickory.base)
+        assertNull(hickory.stripe)
+        assertEquals(com.boro.notes.studio.Weave.CORDUROY, hickory.weave)
+        assertEquals(com.boro.notes.studio.FABRICS[5].stripe, com.boro.notes.studio.cloth(5)!!.stripe)
+        assertNull(com.boro.notes.studio.cloth(null))
+        // Panels and pieces keep it, through JSON.
+        val at = Pt(-6f, 30f)
+        val filled = Garments.fill(jean, GarmentSide.FRONT, at, 1, 0xFF336699, com.boro.notes.studio.Weave.KNIT)
+        val seed = filled.front.fills.single()
+        assertEquals(0xFF336699, seed.cloth!!.base)
+        assertEquals(com.boro.notes.studio.Weave.KNIT, seed.cloth!!.weave)
+        val (g2, id) = Pieces.add(filled, GarmentSide.FRONT, PieceKind.PATCH)
+        val g3 = Pieces.update(g2, GarmentSide.FRONT, id) { it.copy(colour = 0xFFFFCC00, weave = com.boro.notes.studio.Weave.RIPSTOP) }
+        val back = Garments.decode(Garments.encode(g3))!!
+        assertEquals(g3, back)
+        assertEquals(0xFFFFCC00, back.front.pieces.single().cloth!!.base)
+        // A hoodie starts out as knit; older garments with no colour still decode.
+        assertEquals(com.boro.notes.studio.Weave.KNIT, Garments.create(GarmentKind.HOODIE, Fit.BASIC, null, 0).cloth!!.weave)
+        assertNull(Garments.create(GarmentKind.JEAN, Fit.SLIM, null).cloth)
+        // A zip is a mark style, so it snaps and moves like the others.
+        val zipped = Marks.add(jean, GarmentSide.FRONT, Mark(listOf(1f, 3f, 1f, 8f), MarkStyle.ZIP))
+        assertEquals(MarkStyle.ZIP, Garments.decode(Garments.encode(zipped))!!.front.marks.single().style)
+    }
 }

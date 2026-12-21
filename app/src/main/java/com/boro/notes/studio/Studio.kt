@@ -1012,8 +1012,77 @@ object Pad {
     fun distance(a: Pt, b: Pt) = hypot(a.x - b.x, a.y - b.y)
 }
 
-/** A soft fabric colour: [base], with an optional woven stripe (hickory). */
-data class Fabric(val name: String, val base: Long, val stripe: Long? = null)
+/** A soft fabric colour: [base], with an optional woven stripe (hickory), drawn with a [weave] texture. */
+data class Fabric(val name: String, val base: Long, val stripe: Long? = null, val weave: Weave = Weave.TWILL)
+
+/** The texture a fabric fill is drawn with. */
+@Serializable
+enum class Weave(val label: String) {
+    TWILL("Twill"),
+    PLAIN("Plain weave"),
+    CANVAS("Canvas"),
+    KNIT("Knit"),
+    RIB("Rib knit"),
+    CORDUROY("Corduroy"),
+    HERRINGBONE("Herringbone"),
+    RIPSTOP("Ripstop"),
+    WAFFLE("Waffle"),
+    SMOOTH("Smooth"),
+}
+
+/**
+ * The cloth to draw: fabric [index] (into [FABRICS]), recoloured with your own [colour] (ARGB) if
+ * set (a stripe goes, it's a plain colour then), and drawn with [weave]; null with neither.
+ */
+fun cloth(index: Int?, colour: Long? = null, weave: Weave? = null): Fabric? {
+    val f = index?.let { FABRICS.getOrNull(it) }
+    if (f == null && colour == null) return null
+    val base = f ?: FABRICS[0]
+    val c = colour?.let { it or 0xFF000000 }
+    return Fabric(if (c != null) hex(c) else base.name, c ?: base.base, if (c != null) null else base.stripe, weave ?: base.weave)
+}
+
+/** "#1E2A47" for an ARGB colour. */
+fun hex(argb: Long): String = "#" + (argb and 0xFFFFFF).toString(16).uppercase().padStart(6, '0')
+
+/** Reads "#1E2A47", "1e2a47" or "#abc" as an opaque ARGB colour, or null. */
+fun parseHex(text: String): Long? {
+    var t = text.trim().removePrefix("#")
+    if (t.length == 3) t = t.map { "$it$it" }.joinToString("")
+    if (t.length != 6 || t.any { it.lowercaseChar() !in "0123456789abcdef" }) return null
+    return 0xFF000000 or t.toLong(16)
+}
+
+/**
+ * A big swatch grid for contrast: rows of hues from deep to pale, then greys. ARGB, row by row
+ * ([SWATCH_COLUMNS] a row).
+ */
+const val SWATCH_COLUMNS = 8
+
+val SWATCHES: List<Long> = run {
+    val hues = listOf(0f, 18f, 35f, 50f, 75f, 110f, 150f, 175f, 195f, 215f, 235f, 260f, 285f, 320f, 345f, 25f)
+    val shades = listOf(0.22f to 0.55f, 0.36f to 0.6f, 0.5f to 0.62f, 0.66f to 0.55f, 0.8f to 0.45f)
+    val out = ArrayList<Long>()
+    // Each column is a hue (two blocks of eight hues), each row a shade.
+    for (block in 0 until 2) for ((l, s) in shades) for (c in 0 until SWATCH_COLUMNS) out += hsl(hues[block * SWATCH_COLUMNS + c], s, l)
+    // Greys and neutrals: ink to paper.
+    listOf(0.08f, 0.2f, 0.32f, 0.45f, 0.58f, 0.72f, 0.86f, 0.96f).forEach { out += hsl(40f, 0.06f, it) }
+    out
+}
+
+/** An opaque ARGB colour from hue (degrees), saturation and lightness (0..1). */
+fun hsl(h: Float, s: Float, l: Float): Long {
+    val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+    val hh = ((h % 360f) + 360f) % 360f / 60f
+    val x = c * (1f - kotlin.math.abs(hh % 2f - 1f))
+    val (r, g, b) = when (hh.toInt()) {
+        0 -> Triple(c, x, 0f); 1 -> Triple(x, c, 0f); 2 -> Triple(0f, c, x)
+        3 -> Triple(0f, x, c); 4 -> Triple(x, 0f, c); else -> Triple(c, 0f, x)
+    }
+    val m = l - c / 2f
+    fun ch(v: Float) = ((v + m).coerceIn(0f, 1f) * 255f + 0.5f).toLong()
+    return 0xFF000000 or (ch(r) shl 16) or (ch(g) shl 8) or ch(b)
+}
 
 /** Fabric fills shared by sketches (and designs later): solid, slightly soft colours with a twill grain. */
 val FABRICS = listOf(
