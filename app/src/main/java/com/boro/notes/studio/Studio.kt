@@ -112,7 +112,15 @@ data class CollageItem(
     val cropB: Float = 1f,
     /** Sticky note text size, as a multiple of the normal size. */
     val textSize: Float = 1f,
+    /** A sticky note's height (board units) set by its handles; 0 = the default for its width. It still grows to fit its text. */
+    val h: Float = 0f,
+    /** The width a sticky note's text is sized for; 0 = its width. Handles keep it, so the text wraps instead of scaling. */
+    val fontW: Float = 0f,
 ) {
+    /** The width a sticky note's text is sized for. */
+    val textW: Float get() = if (fontW > 0f) fontW else w
+    /** A sticky note's height before its text makes it taller. */
+    val noteH: Float get() = if (h > 0f) h else w * 0.8f
     val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR < 1f || cropB < 1f
 }
 
@@ -504,6 +512,43 @@ object Board {
         return if (lx in 0f..item.w && ly in 0f..h) 4 else null
     }
 
+    /**
+     * Drags one of a sticky note's eight handles by ([dx], [dy]) board units in the note's own
+     * (unturned) frame: 0 top-left, 1 top, 2 top-right, 3 right, 4 bottom-right, 5 bottom,
+     * 6 bottom-left, 7 left. The opposite edge stays put on the board (turned notes too), the text
+     * keeps its size and rewraps, and the note never gets smaller than [minW] x [minH]. [h] is the
+     * note's height when the drag started.
+     */
+    fun resizeNote(item: CollageItem, h: Float, handle: Int, dx: Float, dy: Float, minW: Float = 0.06f, minH: Float = 0.04f): CollageItem {
+        var l = 0f; var t = 0f; var r = item.w; var b = h
+        val left = handle == 0 || handle == 6 || handle == 7
+        val right = handle == 2 || handle == 3 || handle == 4
+        val top = handle == 0 || handle == 1 || handle == 2
+        val bottom = handle == 4 || handle == 5 || handle == 6
+        if (left) l = (l + dx).coerceAtMost(r - minW)
+        if (right) r = (r + dx).coerceAtLeast(l + minW)
+        if (top) t = (t + dy).coerceAtMost(b - minH)
+        if (bottom) b = (b + dy).coerceAtLeast(t + minH)
+        val nw = r - l
+        val nh = b - t
+        // The new centre, moved from the old one in the note's frame, turned back onto the board.
+        val mx = (l + r) / 2 - item.w / 2
+        val my = (t + b) / 2 - h / 2
+        val a = item.rot * PI.toFloat() / 180f
+        val cx = item.x + item.w / 2 + mx * cos(a) - my * sin(a)
+        val cy = item.y + h / 2 + mx * sin(a) + my * cos(a)
+        return item.copy(x = cx - nw / 2, y = cy - nh / 2, w = nw, h = nh, fontW = item.textW)
+    }
+
+    /** Which of a note's eight handles (see [resizeNote]) is within [r] of ([x], [y]), nearest first. */
+    fun noteHandleAt(item: CollageItem, h: Float, x: Float, y: Float, r: Float): Int? {
+        val (lx, ly) = local(item, h, x, y)
+        val w = item.w
+        val pts = listOf(Pt(0f, 0f), Pt(w / 2, 0f), Pt(w, 0f), Pt(w, h / 2), Pt(w, h), Pt(w / 2, h), Pt(0f, h), Pt(0f, h / 2))
+        val p = Pt(lx, ly)
+        return pts.indices.minByOrNull { pts[it].dist(p) }?.takeIf { pts[it].dist(p) <= r }
+    }
+
     /** A board point in an item's own frame (top-left at 0,0, unturned). */
     fun local(item: CollageItem, h: Float, x: Float, y: Float): Pair<Float, Float> {
         val cx = item.x + item.w / 2
@@ -552,7 +597,7 @@ object Board {
         val slots = mosaicSlots(c)
         var minX = 0f; var minY = 0f; var maxX = 1f; var maxY = 1f
         c.items.forEach { item ->
-            val s = slots[item.id] ?: Slot(item.x, item.y, item.w, item.w)
+            val s = slots[item.id] ?: Slot(item.x, item.y, item.w, if (item.kind == CollageKind.TEXT) item.noteH else item.w)
             minX = minOf(minX, s.x); minY = minOf(minY, s.y)
             maxX = maxOf(maxX, s.x + s.w); maxY = maxOf(maxY, s.y + s.h)
         }
