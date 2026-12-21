@@ -44,6 +44,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CalendarViewWeek
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -102,10 +106,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boro.notes.data.IdeaKind
 import com.boro.notes.studio.StudioJson
-import com.boro.notes.tv.PART_PHOTO_EDITS
-import com.boro.notes.tv.PART_PROGRAMS
-import com.boro.notes.tv.PART_REMOTE
+import com.boro.notes.tv.CAPTION_MAX
+import com.boro.notes.tv.Crop4x3
 import com.boro.notes.tv.PhotoSize
+import com.boro.notes.tv.PhotoUpload
+import com.boro.notes.tv.TV_PIC_H
+import com.boro.notes.tv.TV_PIC_W
+import com.boro.notes.tv.TV_THUMB_H
+import com.boro.notes.tv.TV_THUMB_W
+import com.boro.notes.tv.TvCrop
 import com.boro.notes.tv.RemoteKey
 import com.boro.notes.tv.TV_ASPECT
 import com.boro.notes.tv.TvAlbum
@@ -137,11 +146,8 @@ private val GuideTeal = Color(0xFF29D3C2)
 const val TV_PAINT_W = 640
 const val TV_PAINT_H = 480
 
-/**
- * "Send to TV" for paintings, provided where the TV can be reached. Gets the picture as a 4:3 JPEG
- * plus a caption and whether to show it straight away.
- */
-val LocalSendToTv = staticCompositionLocalOf<((jpeg: ByteArray, caption: String, showNow: Boolean) -> Unit)?> { null }
+/** "Send to TV" for paintings: the TV connection, provided where the Fish Network tile lives. */
+val LocalSendToTv = staticCompositionLocalOf<FishTvViewModel?> { null }
 
 private enum class TvTab(val label: String, val icon: ImageVector, val tag: String) {
     REMOTE("Remote", Icons.Filled.SettingsRemote, TAG_TV_TAB_REMOTE),
@@ -237,22 +243,26 @@ private fun PendingNote(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun RemotePane(vm: FishTvViewModel, wide: Boolean) {
     val digits by vm.digits.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.watchStatus() }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (vm.isPending(PART_REMOTE)) PendingNote("The buttons start working once the Pi's remote endpoints are hooked up.", Modifier.widthIn(max = 900.dp))
         if (wide) {
             Row(Modifier.widthIn(max = 900.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                RemoteCard(Modifier.weight(1f)) { NavKeys(vm) }
-                RemoteCard(Modifier.weight(1f)) { ChannelKeys(vm, digits) }
+                RemoteCard(Modifier.weight(1f)) { LivePicture(vm); Spacer(Modifier.height(16.dp)); NavKeys(vm) }
+                RemoteCard(Modifier.weight(1f)) { ChannelKeys(vm, digits); Spacer(Modifier.height(16.dp)); PlaybackKeys(vm) }
             }
         } else {
             RemoteCard(Modifier.widthIn(max = 420.dp)) {
+                LivePicture(vm)
+                Spacer(Modifier.height(16.dp))
                 NavKeys(vm)
                 Spacer(Modifier.height(16.dp))
                 ChannelKeys(vm, digits)
+                Spacer(Modifier.height(16.dp))
+                PlaybackKeys(vm)
             }
         }
     }
@@ -342,16 +352,27 @@ private fun NavKeys(vm: FishTvViewModel) {
 
 @Composable
 private fun ChannelKeys(vm: FishTvViewModel, digits: String) {
+    val status by vm.status.collectAsStateWithLifecycle()
+    val link by vm.link.collectAsStateWithLifecycle()
     // The channel readout, like the LED on a cable box.
     Box(
         Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF050A1C)),
         contentAlignment = Alignment.Center,
     ) {
+        val idle = when {
+            link == TvLink.OFFLINE -> "NO SIGNAL"
+            !status.running && link == TvLink.ONLINE -> "TV OFF"
+            status.channel != null -> "${status.channel} ${status.name.uppercase()}".trim()
+            else -> "- - -"
+        }
         Text(
-            digits.ifEmpty { "- - -" },
-            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 32.sp, letterSpacing = 6.sp,
-            color = GuideYellow.copy(alpha = if (digits.isEmpty()) 0.35f else 1f),
-            modifier = Modifier.testTag("tv-digits"),
+            digits.ifEmpty { idle },
+            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+            fontSize = if (digits.isEmpty() && idle.length > 6) 20.sp else 32.sp,
+            letterSpacing = if (digits.isEmpty() && idle.length > 6) 2.sp else 6.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = GuideYellow.copy(alpha = if (digits.isEmpty() && status.channel == null) 0.35f else 1f),
+            modifier = Modifier.padding(horizontal = 10.dp).testTag("tv-digits"),
         )
     }
     Spacer(Modifier.height(14.dp))
@@ -382,6 +403,63 @@ private fun DigitKey(n: Int, vm: FishTvViewModel, modifier: Modifier) {
         Text("$n", fontWeight = FontWeight.Bold, fontSize = 24.sp)
     }
 }
+
+/** Rewind, play/pause and fast forward (the << >> on Info and debrief pages), and recordings. */
+@Composable
+private fun PlaybackKeys(vm: FishTvViewModel) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Key(RemoteKey.REWIND, vm, Modifier.weight(1f).height(48.dp)) { Icon(Icons.Filled.FastRewind, "Rewind") }
+        Key(RemoteKey.PLAY_PAUSE, vm, Modifier.weight(1f).height(48.dp)) { Icon(Icons.Filled.PlayArrow, "Play or pause") }
+        Key(RemoteKey.FAST_FORWARD, vm, Modifier.weight(1f).height(48.dp)) { Icon(Icons.Filled.FastForward, "Fast forward") }
+        Key(RemoteKey.RECORDINGS, vm, Modifier.weight(1f).height(48.dp)) { Icon(Icons.Filled.VideoLibrary, "Recordings") }
+    }
+}
+
+/** What's on the TV right now, refreshed about once a second while the remote is showing. Tap to pause it. */
+@Composable
+private fun LivePicture(vm: FishTvViewModel) {
+    var live by rememberSaveable { mutableStateOf(true) }
+    var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(live) {
+        while (live) {
+            try {
+                val bytes = vm.api.frame()
+                frame = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } ?: frame
+                note = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: com.boro.notes.tv.TvRefused) {
+                note = e.message
+            } catch (e: Exception) {
+                note = "Can't reach the TV"
+            }
+            kotlinx.coroutines.delay(LIVE_EVERY_MS)
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(TV_ASPECT)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF050A1C))
+            .border(3.dp, Color(0xFF3A3F55), RoundedCornerShape(18.dp))
+            .clickable { live = !live }
+            .testTag("tv-live"),
+        contentAlignment = Alignment.Center,
+    ) {
+        frame?.let { Image(it, "What's on the TV", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        val label = note ?: if (!live) "Paused · tap to watch" else if (frame == null) "Tuning in…" else null
+        if (label != null) {
+            Text(
+                label, color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+private const val LIVE_EVERY_MS = 1000L
 
 @Composable
 private fun Rocker(label: String, up: RemoteKey, down: RemoteKey, vm: FishTvViewModel) {
@@ -415,11 +493,13 @@ private fun SlidesPane(vm: FishTvViewModel) {
         if (uris.isNotEmpty()) scope.launch { queue.addAll(uris.mapNotNull { importImage(context, it) }) }
     }
 
+    val uploading by vm.uploading.collectAsStateWithLifecycle()
     val albums = data.albums
+    val editable = albums.filterNot { it.prep }.map { it.name }
     val groups = buildList {
-        albums.forEach { a -> add(a to data.photos.filter { it.album == a.name }) }
-        val loose = data.photos.filter { p -> p.album.isEmpty() || albums.none { it.name == p.album } }
-        if (loose.isNotEmpty()) add(TvAlbum(NO_ALBUM) to loose)
+        albums.forEach { a -> add(a to data.photos.filter { it.album == a.id }) }
+        val loose = data.photos.filter { p -> albums.none { it.id == p.album } }
+        if (loose.isNotEmpty()) add(TvAlbum(NO_ALBUM, "No album") to loose)
     }
 
     Box(Modifier.fillMaxSize().testTag(TAG_TV_SLIDES)) {
@@ -441,7 +521,11 @@ private fun SlidesPane(vm: FishTvViewModel) {
                             Icon(Icons.Filled.Refresh, "Reload from the TV")
                         }
                     }
-                    if (vm.isPending(PART_PHOTO_EDITS)) PendingNote("You can browse the TV's photos now. Adding, editing and Show now start working once the Pi's photo endpoints are hooked up.")
+                    Text(
+                        "Albums that are on play one photo every ${data.seconds} seconds, newest first." +
+                            if (uploading > 0) " Sending $uploading to the TV…" else "",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             if (data.photos.isEmpty()) {
@@ -454,8 +538,8 @@ private fun SlidesPane(vm: FishTvViewModel) {
                 }
             }
             groups.forEach { (album, photos) ->
-                item(span = { GridItemSpan(maxLineSpan) }, key = "album-${album.name}") {
-                    AlbumHeader(album, photos.size) { on -> vm.setAlbum(album.name, on) }
+                item(span = { GridItemSpan(maxLineSpan) }, key = "album-${album.id}") {
+                    AlbumHeader(album, photos.size) { on -> vm.setAlbum(album.id, on) }
                 }
                 items(photos, key = { "p-${it.id}" }) { p ->
                     PhotoTile(vm, p, dim = !album.on) { picked = p }
@@ -471,14 +555,14 @@ private fun SlidesPane(vm: FishTvViewModel) {
     }
 
     picked?.let { p ->
-        PhotoSheet(vm, p, albums.map { it.name }, onDismiss = { picked = null })
+        PhotoSheet(vm, p, albums, onDismiss = { picked = null })
     }
     queue.firstOrNull()?.let { file ->
         CropDialog(
             file = file,
             left = queue.size,
-            albums = albums.map { it.name },
-            onAdd = { jpeg, caption, album, show -> vm.addPhoto(jpeg, caption, album, show) },
+            albums = editable,
+            onAdd = { upload, caption, album, show -> vm.addPhoto(upload, caption, album, show) },
             onDone = { deleteStoredImage(context, file); queue.remove(file) },
         )
     }
@@ -488,14 +572,14 @@ private fun SlidesPane(vm: FishTvViewModel) {
 private fun AlbumHeader(album: TvAlbum, count: Int, onToggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(album.name.ifEmpty { "No album" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(album.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
-                (if (count == 1) "1 photo" else "$count photos") + if (album.name.isNotEmpty() && !album.on) " · off" else "",
+                (if (count == 1) "1 photo" else "$count photos") + (if (album.prep) " · from CRT Prep" else "") + if (album.id.isNotEmpty() && !album.on) " · off" else "",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (album.name.isNotEmpty()) {
-            Switch(album.on, onToggle, modifier = Modifier.testTag("tv-album-${album.name}"))
+        if (album.id.isNotEmpty()) {
+            Switch(album.on, onToggle, modifier = Modifier.testTag("tv-album-${album.id}"))
         }
     }
 }
@@ -510,7 +594,7 @@ private fun PhotoTile(vm: FishTvViewModel, p: TvPhoto, dim: Boolean, onClick: ()
             .clickable(onClick = onClick)
             .testTag("tv-photo-${p.id}"),
     ) {
-        TvImage(vm.api.imageUrl(p.id, PhotoSize.THUMB), Modifier.fillMaxSize(), alpha = if (dim) 0.4f else 1f)
+        TvImage(vm.api.imageUrl(p, PhotoSize.THUMB), Modifier.fillMaxSize(), alpha = if (dim) 0.4f else 1f)
         if (p.caption.isNotBlank()) {
             Text(
                 p.caption,
@@ -527,29 +611,44 @@ private fun PhotoTile(vm: FishTvViewModel, p: TvPhoto, dim: Boolean, onClick: ()
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun PhotoSheet(vm: FishTvViewModel, photo: TvPhoto, albums: List<String>, onDismiss: () -> Unit) {
+private fun PhotoSheet(vm: FishTvViewModel, photo: TvPhoto, allAlbums: List<TvAlbum>, onDismiss: () -> Unit) {
+    val albumName = allAlbums.firstOrNull { it.id == photo.album }?.name ?: photo.album
+    val albums = allAlbums.filterNot { it.prep }.map { it.name }
     var caption by rememberSaveable(photo.id) { mutableStateOf(photo.caption) }
-    var album by rememberSaveable(photo.id) { mutableStateOf(photo.album) }
+    var album by rememberSaveable(photo.id) { mutableStateOf(albumName) }
     var confirmDelete by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(TV_ASPECT).clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
-                TvImage(vm.api.imageUrl(photo.id, PhotoSize.BIG), Modifier.fillMaxSize(), fit = true)
+                TvImage(vm.api.imageUrl(photo, PhotoSize.BIG), Modifier.fillMaxSize(), fit = true)
             }
-            OutlinedTextField(caption, { caption = it }, label = { Text("Caption") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("tv-caption"))
-            AlbumField(album, albums) { album = it }
+            if (photo.prep) {
+                Text(
+                    "A CRT Prep picture: you can show it, but it's edited on the TV's library sticks.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                OutlinedTextField(
+                    caption, { caption = it.take(CAPTION_MAX) }, label = { Text("Caption") }, singleLine = true,
+                    supportingText = { Text("${caption.length}/$CAPTION_MAX") },
+                    modifier = Modifier.fillMaxWidth().testTag("tv-caption"),
+                )
+                AlbumField(album, albums) { album = it }
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.showNow(photo) }, modifier = Modifier.testTag("tv-show-now")) {
                     Icon(Icons.Filled.Tv, null); Spacer(Modifier.width(6.dp)); Text("Show now")
                 }
-                FilledTonalButton(
-                    onClick = { vm.editPhoto(photo, caption, album); onDismiss() },
-                    enabled = caption != photo.caption || album != photo.album,
-                    modifier = Modifier.testTag("tv-save-photo"),
-                ) { Text("Save") }
-                TextButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("tv-delete-photo")) {
-                    Icon(Icons.Filled.DeleteOutline, null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(4.dp))
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                if (!photo.prep) {
+                    FilledTonalButton(
+                        onClick = { vm.editPhoto(photo, caption, album); onDismiss() },
+                        enabled = caption != photo.caption || album != albumName,
+                        modifier = Modifier.testTag("tv-save-photo"),
+                    ) { Text("Save") }
+                    TextButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("tv-delete-photo")) {
+                        Icon(Icons.Filled.DeleteOutline, null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(4.dp))
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -590,7 +689,7 @@ private fun AlbumField(value: String, albums: List<String>, onChange: (String) -
 @Composable
 private fun ProgramsPane() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        PendingNote("The program editor arrives once the Pi has its program endpoints. You'll pick which shows play on each channel and when, on a guide grid like this.")
+        PendingNote("The program editor arrives once the Pi has its lineup endpoints (they're planned, not built yet). You'll pick which shows play on each channel and when, on a guide grid like this.")
         // A preview of the guide grid it will use.
         val rows = listOf(
             listOf("CH", "8:00", "8:30", "9:00"),
@@ -674,8 +773,9 @@ private fun PaintPane(ideasVm: IdeasViewModel, onOpen: () -> Unit) {
 
 /** The caption step of Send to TV, opened from the Paint title bar. */
 @Composable
-internal fun SendToTvDialog(title: String, onSend: (caption: String, showNow: Boolean) -> Unit, onDismiss: () -> Unit) {
-    var caption by rememberSaveable { mutableStateOf(title) }
+internal fun SendToTvDialog(title: String, albums: List<String>, onSend: (caption: String, album: String, showNow: Boolean) -> Unit, onDismiss: () -> Unit) {
+    var caption by rememberSaveable { mutableStateOf(title.take(CAPTION_MAX)) }
+    var album by rememberSaveable { mutableStateOf(albums.firstOrNull() ?: FishTvViewModel.DEFAULT_ALBUM) }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Filled.Tv, null) },
@@ -683,31 +783,41 @@ internal fun SendToTvDialog(title: String, onSend: (caption: String, showNow: Bo
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Adds this painting to the Channel 404 slideshow.", style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(caption, { caption = it }, label = { Text("Caption") }, singleLine = true, modifier = Modifier.testTag("tv-send-caption"))
+                OutlinedTextField(caption, { caption = it.take(CAPTION_MAX) }, label = { Text("Caption") }, singleLine = true, modifier = Modifier.testTag("tv-send-caption"))
+                AlbumField(album, albums) { album = it }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onDismiss(); onSend(caption, true) }, modifier = Modifier.testTag("tv-send-show")) { Text("Send & show now") }
+            TextButton(onClick = { onDismiss(); onSend(caption, album, true) }, modifier = Modifier.testTag("tv-send-show")) { Text("Send & show now") }
         },
         dismissButton = {
-            TextButton(onClick = { onDismiss(); onSend(caption, false) }, modifier = Modifier.testTag("tv-send")) { Text("Just add") }
+            TextButton(onClick = { onDismiss(); onSend(caption, album, false) }, modifier = Modifier.testTag("tv-send")) { Text("Just add") }
         },
     )
 }
 
-/** A painting as the TV wants it: a 4:3 JPEG, letterboxed on its background if it isn't 4:3. */
-internal fun paintingForTv(px: IntArray, w: Int, h: Int, bg: Int): ByteArray {
+/** A painting as the TV wants it: letterboxed to 4:3 on its background, at the Pi's picture and thumb sizes. */
+internal fun paintingForTv(px: IntArray, w: Int, h: Int, bg: Int): PhotoUpload {
     val src = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     val outW: Int
     val outH: Int
     if (w.toFloat() / h > TV_ASPECT) { outW = w; outH = (w / TV_ASPECT).toInt() } else { outH = h; outW = (h * TV_ASPECT).toInt() }
-    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-    android.graphics.Canvas(out).apply {
+    val boxed = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    android.graphics.Canvas(boxed).apply {
         drawColor(bg or 0xFF000000.toInt())
         drawBitmap(src, ((outW - w) / 2).toFloat(), ((outH - h) / 2).toFloat(), null)
     }
-    return ByteArrayOutputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 92, it); it.toByteArray() }
+    // Paintings are pixel art: scale without smoothing so edges stay crisp.
+    val pic = Bitmap.createScaledBitmap(boxed, TV_PIC_W, TV_PIC_H, false)
+    val thumb = Bitmap.createScaledBitmap(boxed, TV_THUMB_W, TV_THUMB_H, true)
+    val (ow, oh) = Crop4x3.origSize(outW, outH)
+    val orig = if (ow == outW) boxed else Bitmap.createScaledBitmap(boxed, ow, oh, true)
+    return PhotoUpload(jpeg(pic), jpeg(thumb), jpeg(orig), TvCrop())
 }
+
+/** A JPEG at the quality the Pi asks for. */
+internal fun jpeg(b: Bitmap, quality: Int = 88): ByteArray =
+    ByteArrayOutputStream().use { b.compress(Bitmap.CompressFormat.JPEG, quality, it); it.toByteArray() }
 
 // ---------------------------------------------------------------- Images from the TV
 
