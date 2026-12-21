@@ -176,11 +176,14 @@ internal fun swatchCell(s: com.boro.notes.studio.Swatch, unit: Float): Pair<Int,
 
 /** The swatch as a repeating shader brush starting at ([x], [y]), or null if it can't be made. */
 internal fun swatchBrush(s: com.boro.notes.studio.Swatch, unit: Float, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush? {
-    val (cw, ch) = swatchCell(s, unit)
+    val t0 = com.boro.notes.studio.Loom.tile(s)
+    var (cw, ch) = swatchCell(s, unit)
+    // Keep a repeat under about 2 MP (a big plaid zoomed right in would otherwise be huge).
+    while (t0.w * cw * t0.h * ch > 2_000_000 && (cw > 1 || ch > 1)) { cw = (cw * 3 / 4).coerceAtLeast(1); ch = (ch * 3 / 4).coerceAtLeast(1) }
     // Only the motif and colours shape this tile (not the name, sashiko or patches).
     val key = Triple(s.copy(name = "", id = "", sashiko = com.boro.notes.studio.Stitch.NONE, thread = null, patches = com.boro.notes.studio.Patching.NONE, stitchSize = 1f), cw, ch)
     val bmp = swatchTiles.get(key) {
-        val t = com.boro.notes.studio.Loom.tile(s)
+        val t = t0
         val w = t.w * cw
         val h = t.h * ch
         val px = IntArray(w * h) { i -> t[(i % w) / cw, (i / w) / ch] }
