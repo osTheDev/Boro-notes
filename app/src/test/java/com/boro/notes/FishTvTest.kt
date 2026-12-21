@@ -127,6 +127,15 @@ class FishTvLogicTest {
         assertEquals(TvPhotos(), parsePhotos("not json"))
     }
 
+    @Test fun networkConfigListsEachHostOnce() {
+        // Android lowercases these and crashes the app on a duplicate (build 181 did).
+        val xml = java.io.File("src/main/res/xml/network_security_config.xml").readText()
+        val domains = Regex("<domain[^>]*>([^<]+)</domain>").findAll(xml).map { it.groupValues[1].trim().lowercase() }.toList()
+        assertEquals(domains.distinct(), domains)
+        assertTrue("fish-network.local" in domains)
+        assertTrue(java.net.URL(com.boro.notes.tv.FISH_BASE).host.lowercase() in domains)
+    }
+
     @Test fun readsStatus() {
         assertEquals(TvStatus(404, "Slideshow", true), parseStatus("""{"channel": 404, "name": "Slideshow", "running": true}"""))
         assertEquals(TvStatus(), parseStatus("oops"))
