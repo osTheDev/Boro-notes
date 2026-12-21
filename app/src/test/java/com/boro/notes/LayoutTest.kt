@@ -528,7 +528,9 @@ class CoverJournalLayoutTest {
         rule.onNodeWithTag("trash-back").performClick()
         rule.waitForIdle()
 
-        rule.onNodeWithTag("tile-journal").performScrollTo().performClick()
+        rule.onNodeWithTag("navNotes").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_HUB_TAB_JOURNAL).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_JOURNAL).performScrollTo().performClick()
         rule.waitForIdle()

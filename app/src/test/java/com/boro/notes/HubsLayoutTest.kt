@@ -60,4 +60,29 @@ class CoverHubsLayoutTest {
         rule.waitForIdle()
         rule.onNodeWithTag(TAG_TAROT_GRID).assertExists()
     }
+
+    @Test
+    fun recentStripResumesNotesAndDesigns() {
+        val notes = FakeNoteRepository(listOf(com.boro.notes.data.Note(id = 1, title = "Pocket idea", body = "Pocket idea\nangled flap", updatedAt = 5_000)))
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designsVm = DesignsViewModel(
+            FakeDesignRepository(listOf(com.boro.notes.data.Design(id = 2, name = "Chore coat", updatedAt = 9_000))),
+            notes,
+            SavedStateHandle(),
+        )
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_HOME_RECENT).assertIsDisplayed()
+        rule.onNodeWithTag("recent-design-2").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals(2L, designsVm.sketch.value?.id)
+        designsVm.close()
+
+        rule.onNodeWithTag("navHome").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("recent-note-1").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals(1L, notesVm.editor.value?.id)
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_EDITOR_PANE).assertIsDisplayed()
+    }
 }
