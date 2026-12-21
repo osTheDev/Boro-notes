@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Texture
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -67,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -464,7 +466,12 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     // Your own colour for fills (null = the fabric's), and the texture they're drawn with.
     var fillColour by rememberSaveable { mutableStateOf<Long?>(null) }
     var fillWeave by rememberSaveable { mutableStateOf(com.boro.notes.studio.Weave.TWILL) }
-    val fillCloth = com.boro.notes.studio.cloth(fabric, fillColour, fillWeave)!!
+    // A fabric from the mill or your swatch book, over the rest (kept as JSON so it survives a turn of the phone).
+    var fillSwatchJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val fillSwatch = remember(fillSwatchJson) { fillSwatchJson?.let { com.boro.notes.studio.Loom.decode("[$it]").firstOrNull() } }
+    fun setFillSwatch(sw: com.boro.notes.studio.Swatch?) { fillSwatchJson = sw?.let { com.boro.notes.studio.Loom.encode(listOf(it)).removePrefix("[").removeSuffix("]") } }
+    val swatchBook by vm.swatches.collectAsStateWithLifecycle()
+    val fillCloth = com.boro.notes.studio.cloth(fabric, fillColour, fillWeave, fillSwatch)!!
     var clearFill by rememberSaveable { mutableStateOf(false) }
     var pickedLandmark by rememberSaveable(g.kind) { mutableStateOf(Garments.mainLandmark(g.kind)) }
     val landmarks = Garments.landmarks(g.kind)
@@ -475,6 +482,17 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     var pan by remember { mutableStateOf(Offset.Zero) }
     var confirmDelete by remember { mutableStateOf(false) }
     var chip by remember { mutableStateOf<String?>(null) }
+    // A fabric sent over from the mill: pick up the Fill tool with it.
+    val pendingFill by vm.pendingFill.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingFill) {
+        pendingFill?.let { sw ->
+            setFillSwatch(sw)
+            clearFill = false
+            tool = GTool.FILL
+            chip = "Tap any piece or panel to fill it with ${sw.name}"
+            vm.consumePendingFill()
+        }
+    }
     // The base only changes with sizes and features, not with pieces, so dragging a piece doesn't redraw it.
     val baseKey = g.copy(front = com.boro.notes.garment.SideArt(), back = com.boro.notes.garment.SideArt())
     val drawing = remember(baseKey, side) { Garments.draw(g, side) }
@@ -551,14 +569,19 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         }
                         PopupSection("Garment fabric") {
                             Column {
-                                FabricDots(if (g.colour == null) g.fabric ?: -1 else -1) { f -> vm.changeGarment { it.copy(fabric = f, colour = null) } }
-                                if (g.cloth != null) TextButton(onClick = { vm.changeGarment { it.copy(fabric = null, colour = null) } }) { Text("No fabric (line drawing)") }
+                                FabricDots(if (g.colour == null && g.swatch == null) g.fabric ?: -1 else -1) { f -> vm.changeGarment { it.copy(fabric = f, colour = null, swatch = null) } }
+                                if (g.cloth != null) TextButton(onClick = { vm.changeGarment { it.copy(fabric = null, colour = null, swatch = null) } }) { Text("No fabric (line drawing)") }
                             }
                         }
+                        if (swatchBook.isNotEmpty()) SwatchStrip("Garment from your swatch book", swatchBook, g.swatch?.id, cs.onSurfaceVariant, "garment-swatch") { sw ->
+                            vm.changeGarment { it.copy(swatch = sw) }
+                        }
                         PopupSection("Garment colour") {}
-                        HexColourPicker(g.colour, "garment-colour") { c -> vm.changeGarment { it.copy(colour = c, fabric = it.fabric ?: 0) } }
+                        HexColourPicker(g.colour, "garment-colour") { c -> vm.changeGarment { it.copy(colour = c, fabric = it.fabric ?: 0, swatch = null) } }
                         PopupSection("Garment texture") {}
-                        WeaveDots(g.weave ?: com.boro.notes.studio.Weave.TWILL, (g.cloth ?: FABRICS[0]).base) { wv -> vm.changeGarment { it.copy(weave = wv, fabric = it.fabric ?: 0) } }
+                        WeaveDots(g.swatch?.weave ?: g.weave ?: com.boro.notes.studio.Weave.TWILL, (g.cloth ?: FABRICS[0]).base) { wv ->
+                            vm.changeGarment { it.copy(weave = wv, fabric = it.fabric ?: 0, swatch = it.swatch?.copy(weave = wv)) }
+                        }
                         PopupSection("Units") {
                             ChoiceChips(Units.entries.map { it.label }, units.ordinal, "garment-units") { i -> vm.changeGarment { it.copy(units = Units.entries[i]) } }
                         }
@@ -622,7 +645,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     Modifier
                         .fillMaxSize()
                         .testTag(TAG_GARMENT_CANVAS)
-                        .pointerInput(tool, removePoints, hardwareKind, fabric, fillColour, fillWeave, clearFill, side, selectedId, markLine, markStyle, markMirror, markErase) {
+                        .pointerInput(tool, removePoints, hardwareKind, fabric, fillColour, fillWeave, fillSwatchJson, clearFill, side, selectedId, markLine, markStyle, markMirror, markErase) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 chip = null
@@ -737,10 +760,15 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                             hit != null && hit.locked -> chip = "${hit.name} is locked"
                                             hit != null -> {
                                                 selectedId = hit.id
-                                                vm.changeGarment { Pieces.update(it, side, hit.id) { x -> if (clearFill) x.copy(fabric = null, colour = null, weave = null) else x.copy(fabric = fabric, colour = fillColour, weave = fillWeave) } }
+                                                // A rolled fabric goes into your swatch book the first time it's used.
+                                                val sw = fillSwatch?.let { if (it.id.isEmpty()) vm.keepSwatch(it).also { k -> setFillSwatch(k) } else it }
+                                                vm.changeGarment { Pieces.update(it, side, hit.id) { x -> if (clearFill) x.copy(fabric = null, colour = null, weave = null, swatch = null) else x.copy(fabric = fabric, colour = fillColour, weave = fillWeave, swatch = sw) } }
                                             }
                                             clearFill -> vm.changeGarment { Garments.unfill(it, side, start) }
-                                            else -> vm.changeGarment { Garments.fill(it, side, start, fabric, fillColour, fillWeave) }
+                                            else -> {
+                                                val sw = fillSwatch?.let { if (it.id.isEmpty()) vm.keepSwatch(it).also { k -> setFillSwatch(k) } else it }
+                                                vm.changeGarment { Garments.fill(it, side, start, fabric, fillColour, fillWeave, sw) }
+                                            }
                                         }
                                     }
                                 }
@@ -923,12 +951,25 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         accent = Color(fillCloth.base), onSelect = { tool = GTool.FILL },
                     ) { _ ->
                         PopupSection("Fabric · then tap a piece or panel") {
-                            FabricDots(if (fillColour == null) fabric else -1) { fabric = it; fillColour = null; clearFill = false }
+                            FabricDots(if (fillColour == null && fillSwatch == null) fabric else -1) { fabric = it; fillColour = null; setFillSwatch(null); clearFill = false }
                         }
+                        // Patterned cloth from the fabric mill: your kept swatches, a random roll, or the mill itself.
+                        SwatchStrip(
+                            if (swatchBook.isEmpty()) "Swatch book · roll one or keep some in the mill" else "Swatch book",
+                            swatchBook, fillSwatch?.id?.ifEmpty { null }, cs.onSurfaceVariant, "fill-swatch",
+                        ) { setFillSwatch(it); clearFill = false }
+                        if (fillSwatch != null && fillSwatch.id.isEmpty()) {
+                            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                SwatchSquare(fillSwatch, true, size = 32.dp)
+                                Text("  " + fillSwatch.name, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        ActionRow(Icons.Filled.Casino, "Roll a random fabric", "fill-roll") { setFillSwatch(vm.rollFill()); clearFill = false }
+                        ActionRow(Icons.Filled.Texture, "Open the fabric mill", "fill-mill") { vm.openMill() }
                         PopupSection("Or your own colour") {}
-                        HexColourPicker(fillColour, "fill-colour") { fillColour = it; clearFill = false }
+                        HexColourPicker(fillColour, "fill-colour") { fillColour = it; setFillSwatch(null); clearFill = false }
                         PopupSection("Texture") {}
-                        WeaveDots(fillWeave, fillCloth.base) { fillWeave = it; clearFill = false }
+                        WeaveDots(fillSwatch?.weave ?: fillWeave, fillCloth.base) { wv -> if (fillSwatch != null) setFillSwatch(fillSwatch.copy(weave = wv)) else fillWeave = wv; clearFill = false }
                         ToggleRow("Remove fill", "Pieces go back to the garment's fabric", clearFill, "garment-clear-fill") { clearFill = it }
                     }
                 }

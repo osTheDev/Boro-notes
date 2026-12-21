@@ -136,8 +136,10 @@ data class FillSeed(
     /** Your own colour (ARGB) instead of the fabric's. */
     val colour: Long? = null,
     val weave: com.boro.notes.studio.Weave? = null,
+    /** A fabric from the mill (pattern + colours + texture), over the rest. */
+    val swatch: com.boro.notes.studio.Swatch? = null,
 ) {
-    val cloth get() = com.boro.notes.studio.cloth(fabric, colour, weave)
+    val cloth get() = com.boro.notes.studio.cloth(fabric, colour, weave, swatch)
 }
 
 /** What sits on one side of the garment: base fills, base marks and the pieces, bottom layer first. */
@@ -164,12 +166,14 @@ data class Garment(
     /** Your own colour (ARGB) for the garment's fabric, and its texture. */
     val colour: Long? = null,
     val weave: com.boro.notes.studio.Weave? = null,
+    /** A fabric from the mill for the whole garment. */
+    val swatch: com.boro.notes.studio.Swatch? = null,
     val front: SideArt = SideArt(),
     val back: SideArt = SideArt(),
     val units: Units = Units.IN,
 ) {
     /** The garment's own cloth, or null for a line drawing. */
-    val cloth get() = if (fabric == null && colour == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave)
+    val cloth get() = if (fabric == null && colour == null && swatch == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave, swatch)
 
     fun art(side: GarmentSide) = if (side == GarmentSide.FRONT) front else back
     fun withArt(side: GarmentSide, art: SideArt) = if (side == GarmentSide.FRONT) copy(front = art) else copy(back = art)
@@ -640,12 +644,12 @@ object Garments {
     }
 
     /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
-    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null): Garment {
+    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null, swatch: com.boro.notes.studio.Swatch? = null): Garment {
         val art = g.art(side)
         val existing = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
-        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave) else s }))
+        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave, swatch = swatch) else s }))
         if (panel(g, side, at) == null) return g
-        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave)))
+        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave, swatch)))
     }
 
     /** Takes away the base fill under [at]. */

@@ -272,4 +272,42 @@ class DesignsViewModelTest {
         assertEquals(1, designs.designs.value.count { it.deletedAt != null })
         assertFalse(vm.all.value.isEmpty())
     }
+
+    @Test
+    fun millShufflesKeepsSwatchesAndSendsOneToFill() {
+        val store = com.boro.notes.ui.InMemoryProfileStore()
+        val mvm = DesignsViewModel(designs, notes, SavedStateHandle(), swatchStore = store, random = kotlin.random.Random(3))
+        mvm.openMill()
+        val first = mvm.mill.value!!.current
+        mvm.shuffle()
+        val m = mvm.mill.value!!
+        assertEquals(listOf(first), m.history)
+        // Locked colours ride through a shuffle.
+        mvm.setLocks(com.boro.notes.studio.Locks(colours = true))
+        mvm.shuffle()
+        assertEquals(m.current.colours, mvm.mill.value!!.current.colours)
+        // Keep it: it's in the book (once), and saved.
+        val kept = mvm.keepSwatch(mvm.mill.value!!.current)
+        mvm.keepSwatch(mvm.mill.value!!.current)
+        assertEquals(listOf(kept), mvm.swatches.value)
+        assertEquals(kept.id, mvm.mill.value!!.current.id)
+        assertEquals(listOf(kept), com.boro.notes.studio.Loom.decode(store.saved))
+        // A new view model reads the book back.
+        assertEquals(listOf(kept), DesignsViewModel(designs, notes, SavedStateHandle(), swatchStore = store).swatches.value)
+        // Knit only moves the roll onto a knit.
+        mvm.setMillBase(com.boro.notes.studio.Base.KNIT)
+        assertEquals(com.boro.notes.studio.Base.KNIT, mvm.mill.value!!.current.base)
+        // Fill with it: the mill closes and the Fill tool gets it.
+        mvm.fillWith(first)
+        assertNull(mvm.mill.value)
+        assertEquals(first.copy(id = mvm.pendingFill.value!!.id), mvm.pendingFill.value)
+        assertEquals(2, mvm.swatches.value.size)
+        mvm.consumePendingFill()
+        assertNull(mvm.pendingFill.value)
+        // It opens again where you left it.
+        mvm.openMill()
+        assertEquals(com.boro.notes.studio.Base.KNIT, mvm.mill.value!!.base)
+        mvm.deleteSwatch(kept.id)
+        assertEquals(1, mvm.swatches.value.size)
+    }
 }

@@ -302,6 +302,36 @@ class CoverDesignsLayoutTest {
     }
 
     @Test
+    fun fabricMillShufflesAndKeepsASwatch() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designsVm = com.boro.notes.ui.DesignsViewModel(FakeDesignRepository(), notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-mill").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_MILL).assertIsDisplayed()
+        rule.onNodeWithTag("mill-swatch").assertIsDisplayed()
+        val first = designsVm.mill.value!!.current
+        rule.onNodeWithTag("mill-shuffle").performClick()
+        rule.waitForIdle()
+        assertTrue(designsVm.mill.value!!.current != first)
+        rule.onNodeWithTag("mill-history-0").assertExists()
+        rule.onNodeWithTag("mill-keep").performClick()
+        rule.waitForIdle()
+        assertEquals(1, designsVm.swatches.value.size)
+        rule.onNodeWithTag("mill-book-0").assertExists()
+        rule.onNodeWithTag("mill-lock-colours").performClick()
+        rule.waitForIdle()
+        assertTrue(designsVm.mill.value!!.locks.colours)
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_BACK).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_MILL).assertDoesNotExist()
+    }
+
+    @Test
     fun wheelOpensATopWithAnElbowPatch() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())

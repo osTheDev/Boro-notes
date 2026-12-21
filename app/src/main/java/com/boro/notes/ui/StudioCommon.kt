@@ -136,6 +136,14 @@ fun StoredImage(file: String?, modifier: Modifier, contentScale: ContentScale = 
 fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
     val base = Color(fabric.base)
     drawPath(path, base)
+    fabric.swatch?.let { s ->
+        // A milled fabric: its motif tiled from the shape's corner, then the base texture over it.
+        val r = path.getBounds()
+        val brush = swatchBrush(s, unit, r.left, r.top)
+        if (brush != null) drawPath(path, brush)
+        clipPath(path) { drawWeave(r, s.weave, base, unit) }
+        return
+    }
     clipPath(path) {
         // Only over the shape itself (not the whole canvas), so many filled pieces stay quick.
         val r = path.getBounds()
@@ -151,6 +159,37 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
         drawWeave(r, fabric.weave, base, unit)
     }
 }
+
+/** A milled tile drawn as a bitmap, kept for the next frame (it only changes with the swatch or the cell size). */
+private val swatchTiles = object : LinkedHashMap<Triple<com.boro.notes.studio.Swatch, Int, Int>, android.graphics.Bitmap>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<com.boro.notes.studio.Swatch, Int, Int>, android.graphics.Bitmap>?) = size > 48
+}
+
+/** Cell size in px for a swatch at [unit]: a thread crossing, or a knit stitch (wider than tall). */
+internal fun swatchCell(s: com.boro.notes.studio.Swatch, unit: Float): Pair<Int, Int> {
+    val knit = s.base == com.boro.notes.studio.Base.KNIT
+    val w = (if (knit) 3f else 1.6f) * unit
+    val h = (if (knit) 2.6f else 1.6f) * unit
+    return w.toInt().coerceIn(1, 64) to h.toInt().coerceIn(1, 64)
+}
+
+/** The swatch as a repeating shader brush starting at ([x], [y]), or null if it can't be made. */
+internal fun swatchBrush(s: com.boro.notes.studio.Swatch, unit: Float, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush? = runCatching {
+    val (cw, ch) = swatchCell(s, unit)
+    val key = Triple(s.copy(name = "", id = ""), cw, ch)
+    val bmp = synchronized(swatchTiles) {
+        swatchTiles.getOrPut(key) {
+            val t = com.boro.notes.studio.Loom.tile(s)
+            val w = t.w * cw
+            val h = t.h * ch
+            val px = IntArray(w * h) { i -> t[(i % w) / cw, (i / w) / ch] }
+            android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        }
+    }
+    val shader = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    shader.setLocalMatrix(android.graphics.Matrix().apply { setTranslate(x, y) })
+    androidx.compose.ui.graphics.ShaderBrush(shader)
+}.getOrNull()
 
 /**
  * The texture over a fill, as a couple of light and dark paths drawn once each (rather than
@@ -287,11 +326,11 @@ internal fun HexColourPicker(selected: Long?, tagPrefix: String, onPick: (Long) 
 /** Fabric textures as little swatches, drawn in [colour]. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun WeaveDots(selected: Weave, colour: Long, onPick: (Weave) -> Unit) {
+internal fun WeaveDots(selected: Weave, colour: Long, options: List<Weave> = Weave.entries, onPick: (Weave) -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(Modifier.padding(horizontal = 16.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Weave.entries.forEach { wv ->
+            options.forEach { wv ->
                 val on = wv == selected
                 Canvas(
                     Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
