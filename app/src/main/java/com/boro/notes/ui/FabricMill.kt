@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Grid4x4
+import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Palette
@@ -79,6 +80,9 @@ import com.boro.notes.studio.Base
 import com.boro.notes.studio.Harmony
 import com.boro.notes.studio.Loom
 import com.boro.notes.studio.Motif
+import com.boro.notes.studio.Patching
+import com.boro.notes.studio.SASHIKO_THREADS
+import com.boro.notes.studio.Stitch
 import com.boro.notes.studio.Swatch
 import com.boro.notes.studio.cloth
 import com.boro.notes.studio.hex
@@ -118,7 +122,7 @@ fun FabricMill(vm: DesignsViewModel) {
                 Column(Modifier.weight(1f)) {
                     Text("Fabric mill", style = MaterialTheme.typography.titleLarge, color = desk.onCard)
                     Text(
-                        "${s.weave.label} · ${s.motif.label} · ${s.harmony.label}", style = MaterialTheme.typography.bodySmall,
+                        listOfNotNull(s.weave.label, s.motif.label, s.sashiko.takeIf { it != Stitch.NONE }?.label, s.patches.takeIf { it != Patching.NONE }?.let { "patched" }, s.harmony.label).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
                         color = desk.onCardMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -136,6 +140,7 @@ fun FabricMill(vm: DesignsViewModel) {
                         PopupSection("Shuffle from") {
                             ChoiceChips(listOf("Woven or knit", "Woven", "Knit"), m.base?.let { it.ordinal + 1 } ?: 0, "mill-base") { i -> vm.setMillBase(if (i == 0) null else Base.entries[i - 1]) }
                         }
+                        ToggleRow("Surprise sashiko & patches", "Shuffles sometimes stitch or patch the cloth", m.extras, "mill-extras") { vm.setMillExtras(it) }
                         PopupSection("Colours") {
                             ChoiceChips(listOf("Any") + Harmony.entries.map { it.label }, m.harmony?.let { it.ordinal + 1 } ?: 0, "mill-harmony") { i -> vm.setMillHarmony(if (i == 0) null else Harmony.entries[i - 1]) }
                         }
@@ -206,6 +211,29 @@ fun FabricMill(vm: DesignsViewModel) {
                         }
                     }
                 }
+                // Sashiko stitched on top and boro patches: they stay through shuffles unless the cog says surprise me.
+                ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
+                    ToolPopup(
+                        Icons.Filled.Healing, "Sashiko & patches", "mill-tool-sashiko", selected = s.sashiko != Stitch.NONE || s.patches != Patching.NONE,
+                        accent = if (s.sashiko != Stitch.NONE) Color(s.threadColour) else null,
+                    ) { _ ->
+                        PopupSection("Sashiko") {
+                            ChoiceChips(Stitch.entries.map { it.label }, s.sashiko.ordinal, "mill-sashiko") { i -> vm.editRoll { it.copy(sashiko = Stitch.entries[i]) } }
+                        }
+                        if (s.sashiko != Stitch.NONE) {
+                            PopupSection("Thread") {
+                                ColourDots(SASHIKO_THREADS.map { it.second }, s.threadColour, "mill-thread") { c -> vm.editRoll { it.copy(thread = c) } }
+                            }
+                            PopupSection("Stitch size") {
+                                ChoiceChips(STITCH_SIZES.map { it.first }, STITCH_SIZES.indexOfFirst { it.second == s.stitchSize }, "mill-stitch-size") { i -> vm.editRoll { it.copy(stitchSize = STITCH_SIZES[i].second) } }
+                            }
+                            if (s.sashiko == Stitch.HITOMEZASHI) ActionRow(Icons.Filled.Casino, "New hitomezashi", "mill-hitomezashi") { vm.editRoll { it.copy(seed = kotlin.random.Random.nextInt(1, Int.MAX_VALUE)) } }
+                        }
+                        PopupSection("Boro patches") {
+                            ChoiceChips(Patching.entries.map { it.label }, s.patches.ordinal, "mill-patches") { i -> vm.editRoll { it.copy(patches = Patching.entries[i]) } }
+                        }
+                    }
+                }
             }
 
             // Earlier rolls, then your swatch book.
@@ -224,6 +252,8 @@ fun FabricMill(vm: DesignsViewModel) {
         )
     }
 }
+
+private val STITCH_SIZES = listOf("Fine" to 0.6f, "Medium" to 1f, "Bold" to 1.6f)
 
 private val MILL_SIZES = listOf("Small" to 0.6f, "Medium" to 1f, "Large" to 1.6f, "Huge" to 2.4f)
 
@@ -356,11 +386,11 @@ private fun ShakeToShuffle(enabled: Boolean, onShake: () -> Unit) {
                 val (x, y, z) = Triple(e.values[0], e.values[1], e.values[2])
                 val g = kotlin.math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH
                 val now = System.currentTimeMillis()
-                if (g > 2.3f && now - last > 1000) { last = now; current() }
+                if (g > 1.7f && now - last > 900) { last = now; current() }
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
         onDispose { sm.unregisterListener(listener) }
     }
 }
