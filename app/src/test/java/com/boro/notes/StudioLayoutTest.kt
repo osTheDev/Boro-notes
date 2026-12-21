@@ -166,6 +166,44 @@ class CoverStudioLayoutTest {
     }
 
     @Test
+    fun eachPageKeepsItsOwnView() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val projects = FakeProjectRepository(
+            listOf(com.boro.notes.data.Project(id = 1, name = "Crane jeans", step = com.boro.notes.data.ProjectStep.SEWING))
+        )
+        val projectsVm = ProjectsViewModel(projects, designs, ideas)
+        rule.setContent { testRoot(notesVm, designsVm, projectsVm = projectsVm, ideasVm = IdeasViewModel(ideas)) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        // The view button sits beside the desk button on the cover screen, all in one row.
+        rule.onNodeWithTag("studio-view").assertIsDisplayed()
+        rule.onNodeWithTag("studio-desk").assertIsDisplayed()
+        rule.onNodeWithTag("studio-tab-PROJECTS").performClick()
+        rule.waitForIdle()
+        for (v in com.boro.notes.ui.ShelfView.entries) {
+            rule.onNodeWithTag("studio-view").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag("view-${v.name}").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag("${com.boro.notes.ui.TAG_PROJECT_PREFIX}1").assertIsDisplayed()
+        }
+        // Projects ends on the small list; Sketch keeps the tiles it had.
+        val prefs = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSharedPreferences("studio", android.content.Context.MODE_PRIVATE)
+        assertEquals("ROWS", prefs.getString("view-PROJECTS", null))
+        assertEquals(null, prefs.getString("view-SKETCH", null))
+        // Pattern has nothing to lay out, so no view button.
+        rule.onNodeWithTag("studio-tab-PATTERN").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-view").assertDoesNotExist()
+    }
+
+    @Test
     fun sketchAndProjectOpenFullScreen() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())

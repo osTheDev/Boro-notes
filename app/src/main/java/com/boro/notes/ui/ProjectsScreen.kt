@@ -145,7 +145,7 @@ internal fun photoDate(millis: Long): String =
 
 /** The Projects tab, one page: what's on the table (with its step), then the shelf of finished pieces. */
 @Composable
-fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
+fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier, view: ShelfView = ShelfView.MEDIUM) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val latest by vm.latestPhotos.collectAsStateWithLifecycle()
     val active = projects.filter { it.step != ProjectStep.FINISHED }
@@ -166,10 +166,10 @@ fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = view.columns,
+                contentPadding = SHELF_PADDING,
+                horizontalArrangement = Arrangement.spacedBy(view.spacing),
+                verticalArrangement = Arrangement.spacedBy(view.spacing),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 item(key = "head-table", span = { GridItemSpan(maxLineSpan) }) {
@@ -181,14 +181,14 @@ fun ProjectsList(vm: ProjectsViewModel, modifier: Modifier = Modifier) {
                     }
                 }
                 items(active, key = { it.id }) { p ->
-                    ProjectCard(p, p.cover ?: latest[p.id], shelf = false) { vm.openProject(p.id) }
+                    ProjectCard(p, p.cover ?: latest[p.id], shelf = false, view = view) { vm.openProject(p.id) }
                 }
                 if (done.isNotEmpty()) {
                     item(key = "head-finished", span = { GridItemSpan(maxLineSpan) }) {
                         ProjectsHeader("Finished", done.size, Icons.Filled.Star, Modifier.padding(top = 10.dp).testTag("projects-finished"))
                     }
                     items(done, key = { it.id }) { p ->
-                        ProjectCard(p, p.cover ?: latest[p.id], shelf = true) { vm.openProject(p.id) }
+                        ProjectCard(p, p.cover ?: latest[p.id], shelf = true, view = view) { vm.openProject(p.id) }
                     }
                 }
             }
@@ -218,9 +218,27 @@ private fun ProjectsHeader(title: String, count: Int, icon: androidx.compose.ui.
 }
 
 @Composable
-private fun ProjectCard(p: Project, cover: String?, shelf: Boolean, onOpen: () -> Unit) {
+private fun ProjectCard(p: Project, cover: String?, shelf: Boolean, view: ShelfView = ShelfView.MEDIUM, onOpen: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val desk = rememberDesk()
+    val name = p.name.ifBlank { "Untitled project" }
+    if (view.isList) {
+        ShelfRow(view, name, "$TAG_PROJECT_PREFIX${p.id}", onOpen = onOpen, thumb = { m ->
+            Box(m.background(if (desk.dark) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.05f)), contentAlignment = Alignment.Center) {
+                if (cover != null) StoredImage(cover, Modifier.fillMaxSize())
+                else Icon(Icons.Filled.Checkroom, null, tint = cs.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(if (view == ShelfView.LIST) 40.dp else 24.dp))
+            }
+        }) { small ->
+            Text(if (shelf) "Finished" else p.step.label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            if (!shelf) {
+                Spacer(Modifier.height(if (small) 2.dp else 4.dp))
+                StepBar(p.step)
+            }
+            if (!small) Text(editedLabel(p.updatedAt), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        return
+    }
+    val tiny = view == ShelfView.SMALL
     Column(
         Modifier
             .paperCard(desk)
@@ -236,11 +254,11 @@ private fun ProjectCard(p: Project, cover: String?, shelf: Boolean, onOpen: () -
             if (cover != null) StoredImage(cover, Modifier.fillMaxSize())
             else Icon(Icons.Filled.Checkroom, null, tint = cs.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(40.dp))
         }
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(p.name.ifBlank { "Untitled project" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.padding(horizontal = if (tiny) 6.dp else 10.dp, vertical = if (tiny) 4.dp else 8.dp)) {
+            Text(name, style = if (tiny) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!shelf) {
-                Text(p.step.label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
+                if (!tiny) Text(p.step.label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(if (tiny) 3.dp else 6.dp))
                 StepBar(p.step)
             }
         }
