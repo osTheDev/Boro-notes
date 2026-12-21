@@ -302,6 +302,38 @@ class CoverDesignsLayoutTest {
     }
 
     @Test
+    fun wheelOpensATopWithAnElbowPatch() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designsVm = com.boro.notes.ui.DesignsViewModel(FakeDesignRepository(), notes, SavedStateHandle())
+        rule.setContent { testRoot(notesVm, designsVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-tops").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-JEAN-WIDE").assertDoesNotExist()
+        rule.onNodeWithTag("wheel-DETROIT-BASIC").assertIsDisplayed()
+        rule.onNodeWithTag("wheel-SHIRT_SHORT-BASIC").assertIsDisplayed()
+        rule.onNodeWithTag("wheel-HOODIE-BASIC").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-open").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_EDITOR).assertIsDisplayed()
+        assertEquals("Hoodie", designsVm.garment.value!!.name)
+        rule.onNodeWithTag("garment-add").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("add-KNEE").assertDoesNotExist()
+        rule.onNodeWithTag("add-ELBOW").performClick()
+        rule.waitForIdle()
+        val patch = designsVm.garment.value!!.garment.front.pieces.single()
+        assertEquals("Elbow patch", patch.name)
+        assertTrue(patch.mirror)
+    }
+
+    @Test
     fun measurementsAreTypedIntoAProfile() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())

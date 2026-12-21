@@ -17,12 +17,21 @@ import kotlin.math.roundToInt
  */
 
 @Serializable
-enum class GarmentKind(val label: String) {
+enum class GarmentKind(val label: String, val top: Boolean = false, val short: String = label) {
     JEAN("Jeans"),
     CARPENTER("Carpenter"),
+    DETROIT("Detroit jacket", top = true, short = "Detroit"),
+    TYPE_ONE("Type one jacket", top = true, short = "Type one"),
+    HOODIE("Hoodie", top = true),
+    CHORE_VEST("Chore vest", top = true),
+    SHIRT_LONG("Long sleeve shirt", top = true, short = "Shirt"),
+    SHIRT_SHORT("Short sleeve shirt", top = true, short = "Short sleeve"),
     ;
 
     val fits: List<Fit> get() = if (this == JEAN) listOf(Fit.SLIM, Fit.STRAIGHT, Fit.WIDE) else listOf(Fit.BASIC)
+
+    /** Has sleeves (a vest doesn't). */
+    val sleeves: Boolean get() = top && this != CHORE_VEST
 }
 
 @Serializable
@@ -98,11 +107,38 @@ data class Features(
     val rivets: Boolean = true,
     val hammerLoop: Boolean = false,
     val rulePocket: Boolean = false,
+    // Tops (see Tops.kt). [yoke] is the shirt's back yoke and the type one's front yoke.
+    val collar: Boolean = true,
+    val chestPocket: Boolean = true,
+    val twoChestPockets: Boolean = false,
+    val pocketFlap: Boolean = false,
+    val lowerPockets: Boolean = true,
+    val cuffs: Boolean = true,
+    val waistband: Boolean = true,
+    val zip: Boolean = false,
+    val hood: Boolean = true,
+    val kangaroo: Boolean = true,
+    val drawcords: Boolean = true,
+    val pleats: Boolean = true,
+    val cinch: Boolean = false,
+    val backPleat: Boolean = true,
 )
+
+/** One on/off feature of a garment kind, for the Features menu. */
+class FeatureToggle(val key: String, val label: String, val group: String, val get: (Features) -> Boolean, val set: (Features, Boolean) -> Features)
 
 /** A fill on the base: the panel around ([x], [y]) is filled with [fabric] (an index into FABRICS). */
 @Serializable
-data class FillSeed(val x: Float, val y: Float, val fabric: Int)
+data class FillSeed(
+    val x: Float,
+    val y: Float,
+    val fabric: Int,
+    /** Your own colour (ARGB) instead of the fabric's. */
+    val colour: Long? = null,
+    val weave: com.boro.notes.studio.Weave? = null,
+) {
+    val cloth get() = com.boro.notes.studio.cloth(fabric, colour, weave)
+}
 
 /** What sits on one side of the garment: base fills, base marks and the pieces, bottom layer first. */
 @Serializable
@@ -125,35 +161,62 @@ data class Garment(
     val features: Features = Features(),
     /** The garment's own fabric (an index into FABRICS), or null for a plain line drawing. */
     val fabric: Int? = null,
+    /** Your own colour (ARGB) for the garment's fabric, and its texture. */
+    val colour: Long? = null,
+    val weave: com.boro.notes.studio.Weave? = null,
     val front: SideArt = SideArt(),
     val back: SideArt = SideArt(),
     val units: Units = Units.IN,
 ) {
+    /** The garment's own cloth, or null for a line drawing. */
+    val cloth get() = if (fabric == null && colour == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave)
+
     fun art(side: GarmentSide) = if (side == GarmentSide.FRONT) front else back
     fun withArt(side: GarmentSide, art: SideArt) = if (side == GarmentSide.FRONT) copy(front = art) else copy(back = art)
 }
 
 /** The garment's flat sizes in inches (widths are half the round measurement, like a photo of it laid flat). */
 data class Dims(
-    val waist: Float,
-    val hip: Float,
-    val rise: Float,
-    val inseam: Float,
-    val thigh: Float,
-    val knee: Float,
-    val hem: Float,
-    val pocketWidth: Float,
-    val pocketDepth: Float,
-    val backPocket: Float,
-    val pocketCurve: Float,
+    val waist: Float = 0f,
+    val hip: Float = 0f,
+    val rise: Float = 0f,
+    val inseam: Float = 0f,
+    val thigh: Float = 0f,
+    val knee: Float = 0f,
+    val hem: Float = 0f,
+    val pocketWidth: Float = 0f,
+    val pocketDepth: Float = 0f,
+    val backPocket: Float = 0f,
+    val pocketCurve: Float = 0f,
     /** Body landmarks, down from the top of the waistband. */
-    val hipLine: Float,
-    val seatLine: Float,
-    val kneeLine: Float,
+    val hipLine: Float = 0f,
+    val seatLine: Float = 0f,
+    val kneeLine: Float = 0f,
+    val kind: GarmentKind = GarmentKind.JEAN,
+    // Tops, laid flat (y = 0 is the top of the shoulder by the neck, x = 0 the centre front).
+    /** Pit to pit. */
+    val chest: Float = 0f,
+    /** Top of the shoulder to the hem. */
+    val length: Float = 0f,
+    /** Shoulder point to shoulder point. */
+    val shoulder: Float = 0f,
+    /** Shoulder point to the end of the cuff. */
+    val sleeve: Float = 0f,
+    val bicep: Float = 0f,
+    val cuff: Float = 0f,
+    /** Across the hem. */
+    val sweep: Float = 0f,
+    /** Across the neck opening. */
+    val neck: Float = 0f,
+    /** Landmarks of a top, down from the shoulder: the underarm (chest) line and the waist. */
+    val chestLine: Float = 0f,
+    val waistLine: Float = 0f,
 ) {
     fun get(key: String): Float = when (key) {
         "waist" -> waist; "hip" -> hip; "rise" -> rise; "inseam" -> inseam; "thigh" -> thigh; "knee" -> knee; "hem" -> hem
         "pocketWidth" -> pocketWidth; "pocketDepth" -> pocketDepth; "backPocket" -> backPocket
+        "chest" -> chest; "length" -> length; "shoulder" -> shoulder; "sleeve" -> sleeve; "bicep" -> bicep; "cuff" -> cuff
+        "sweep" -> sweep; "neck" -> neck
         else -> 0f
     }
 }
@@ -179,7 +242,7 @@ data class GBounds(val minX: Float, val minY: Float, val maxX: Float, val maxY: 
 data class GarmentDrawing(val lines: List<GLine>, val dots: List<GDot>, val bounds: GBounds, val dims: Dims)
 
 /** A body landmark a piece can be placed from. */
-enum class Landmark(val label: String) { WAIST("Waist"), HIP("Hip"), SEAT("Seat"), KNEE("Knee"), HEM("Hem") }
+enum class Landmark(val label: String) { WAIST("Waist"), HIP("Hip"), SEAT("Seat"), KNEE("Knee"), HEM("Hem"), SHOULDER("Shoulder"), CHEST("Chest") }
 
 object Garments {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -199,12 +262,45 @@ object Garments {
     /** A new garment generated from [profile] (or standard sizes). */
     fun create(kind: GarmentKind, fit: Fit, profile: Profile?, fabric: Int? = null): Garment = Garment(
         fabric = fabric,
+        // A hoodie is sweatshirt knit.
+        weave = if (kind == GarmentKind.HOODIE) com.boro.notes.studio.Weave.KNIT else null,
         kind = kind,
         fit = if (fit in kind.fits) fit else kind.fits.first(),
         body = profile?.body ?: emptyMap(),
         profileId = profile?.id,
-        features = if (kind == GarmentKind.CARPENTER) Features(coinPocket = false, hammerLoop = true, rulePocket = true) else Features(),
+        features = when {
+            kind == GarmentKind.CARPENTER -> Features(coinPocket = false, hammerLoop = true, rulePocket = true)
+            kind.top -> Tops.features(kind)
+            else -> Features()
+        },
         units = profile?.units ?: Units.IN,
+    )
+
+    /** The sizes you can type for this kind of garment. */
+    fun sizes(kind: GarmentKind): List<SizeField> = if (kind.top) Tops.sizes(kind) else SIZES
+
+    /** The landmarks pieces can be placed from, top to bottom. */
+    fun landmarks(kind: GarmentKind): List<Landmark> =
+        if (kind.top) listOf(Landmark.SHOULDER, Landmark.CHEST, Landmark.WAIST, Landmark.HEM)
+        else listOf(Landmark.WAIST, Landmark.HIP, Landmark.SEAT, Landmark.KNEE, Landmark.HEM)
+
+    /** The landmark a new piece is measured from. */
+    fun mainLandmark(kind: GarmentKind): Landmark = if (kind.top) Landmark.CHEST else Landmark.KNEE
+
+    /** The landmark lines shown in Sizes, with how far down they sit. */
+    fun landmarkLines(d: Dims): List<Pair<String, Float>> =
+        if (d.kind.top) listOf("Chest line" to d.chestLine, "Waist line" to d.waistLine)
+        else listOf("Hip line" to d.hipLine, "Seat line" to d.seatLine, "Knee line" to d.kneeLine)
+
+    /** The Features menu for this kind, grouped. */
+    fun featureToggles(kind: GarmentKind): List<FeatureToggle> = if (kind.top) Tops.toggles(kind) else listOf(
+        FeatureToggle("coin", "Coin pocket", "Front", { it.coinPocket }, { f, v -> f.copy(coinPocket = v) }),
+        FeatureToggle("rivets", "Rivets", "Front", { it.rivets }, { f, v -> f.copy(rivets = v) }),
+        FeatureToggle("loops", "Belt loops", "Front", { it.beltLoops }, { f, v -> f.copy(beltLoops = v) }),
+        FeatureToggle("yoke", "Yoke", "Back", { it.yoke }, { f, v -> f.copy(yoke = v) }),
+        FeatureToggle("back-pockets", "Back pockets", "Back", { it.backPockets }, { f, v -> f.copy(backPockets = v) }),
+        FeatureToggle("hammer", "Hammer loop", "Workwear", { it.hammerLoop }, { f, v -> f.copy(hammerLoop = v) }),
+        FeatureToggle("rule", "Rule pocket", "Workwear", { it.rulePocket }, { f, v -> f.copy(rulePocket = v) }),
     )
 
     val SIZES = listOf(
@@ -231,6 +327,7 @@ object Garments {
 
     /** The sizes generated from the body and fit, before your tweaks. */
     fun generated(g: Garment): Dims {
+        if (g.kind.top) return Tops.generated(g)
         fun b(k: String) = Body.get(g.body, k)
         val e = ease(g)
         val waist = (b("waist") + e.waist) / 2
@@ -244,12 +341,13 @@ object Garments {
             pocketWidth = waist * 0.34f, pocketDepth = rise * 0.36f,
             backPocket = hip * if (g.kind == GarmentKind.CARPENTER) 0.33f else 0.31f,
             pocketCurve = if (g.kind == GarmentKind.CARPENTER) 0.35f else 0.5f,
-            hipLine = b("toHip"), seatLine = b("toSeat"), kneeLine = b("toKnee"),
+            hipLine = b("toHip"), seatLine = b("toSeat"), kneeLine = b("toKnee"), kind = g.kind,
         )
     }
 
     /** The sizes the garment is drawn at: generated, plus your tweaks, kept sensible. */
     fun dims(g: Garment): Dims {
+        if (g.kind.top) return Tops.dims(g)
         val d = generated(g)
         fun t(k: String) = g.tweaks[k] ?: 0f
         val waist = (d.waist + t("waist")).coerceIn(8f, 40f)
@@ -295,11 +393,13 @@ object Garments {
     private fun kneeY(d: Dims) = d.kneeLine
     fun hemY(d: Dims) = d.rise + d.inseam
     fun landmarkY(d: Dims, l: Landmark): Float = when (l) {
-        Landmark.WAIST -> 0f
+        Landmark.WAIST -> if (d.kind.top) d.waistLine else 0f
         Landmark.HIP -> d.hipLine
         Landmark.SEAT -> d.seatLine
         Landmark.KNEE -> d.kneeLine
-        Landmark.HEM -> hemY(d)
+        Landmark.HEM -> if (d.kind.top) d.length else hemY(d)
+        Landmark.SHOULDER -> 0f
+        Landmark.CHEST -> d.chestLine
     }
 
     /**
@@ -405,6 +505,9 @@ object Garments {
     }
     fun inseamLine(d: Dims) = smooth(inBase(d))
 
+    /** Every seam a piece's point can snap to or square up against. */
+    fun seams(d: Dims): List<List<Pt>> = if (d.kind.top) Tops.seams(d) else legSeams(d)
+
     /** The leg seams a piece can snap to or follow: right out, right in, left out, left in. */
     fun legSeams(d: Dims): List<List<Pt>> {
         val o = outseam(d)
@@ -412,7 +515,7 @@ object Garments {
         return listOf(o, i, mirror(o), mirror(i))
     }
 
-    private fun quad(a: Pt, c: Pt, b: Pt, n: Int = 14): List<Pt> = (0..n).map { k ->
+    fun quad(a: Pt, c: Pt, b: Pt, n: Int = 14): List<Pt> = (0..n).map { k ->
         val t = k.toFloat() / n
         val u = 1 - t
         Pt(u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y)
@@ -434,6 +537,7 @@ object Garments {
 
     /** The locked base: silhouette, seams, topstitching, hardware and body landmark guides. */
     fun draw(g: Garment, side: GarmentSide): GarmentDrawing {
+        if (g.kind.top) return Tops.draw(g, side)
         val d = dims(g)
         val lines = ArrayList<GLine>()
         val dots = ArrayList<GDot>()
@@ -536,12 +640,12 @@ object Garments {
     }
 
     /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
-    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int): Garment {
+    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null): Garment {
         val art = g.art(side)
         val existing = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
-        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric) else s }))
+        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave) else s }))
         if (panel(g, side, at) == null) return g
-        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric)))
+        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave)))
     }
 
     /** Takes away the base fill under [at]. */
@@ -557,8 +661,8 @@ object Garments {
 
     fun measures(g: Garment): List<Measure> {
         val d = dims(g)
-        return SIZES.map { Measure(it.label, d.get(it.key)) } +
-            listOf(Measure("Hip line (from waist)", d.hipLine), Measure("Seat line (from waist)", d.seatLine), Measure("Knee line (from waist)", d.kneeLine))
+        val from = if (g.kind.top) "shoulder" else "waist"
+        return sizes(g.kind).map { Measure(it.label, d.get(it.key)) } + landmarkLines(d).map { (l, v) -> Measure("$l (from $from)", v) }
     }
 
     /** "16.0 in" or "40.6 cm". */

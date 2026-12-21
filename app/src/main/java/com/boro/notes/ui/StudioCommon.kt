@@ -66,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.core.content.FileProvider
 import com.boro.notes.studio.FABRICS
 import com.boro.notes.studio.Fabric
+import com.boro.notes.studio.Weave
 import com.boro.notes.studio.PadStroke
 import com.boro.notes.studio.SketchPad
 import kotlinx.coroutines.Dispatchers
@@ -147,22 +148,162 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
                 x += pitch
             }
         }
-        // Twill: fine diagonal ridges, light and dark, so it reads as cloth rather than paint.
-        val light = Color.White.copy(alpha = if (base.luminanceApprox() < 0.4f) 0.07f else 0.16f)
-        val dark = Color.Black.copy(alpha = 0.06f)
-        val step = 3f * unit
-        val h = r.height
-        // Two paths drawn once each, rather than hundreds of separate lines.
-        val lights = Path()
-        val darks = Path()
-        var d = r.left - h
-        while (d < r.right) {
-            lights.moveTo(d, r.bottom); lights.lineTo(d + h, r.top)
-            darks.moveTo(d + step / 2, r.bottom); darks.lineTo(d + step / 2 + h, r.top)
-            d += step
+        drawWeave(r, fabric.weave, base, unit)
+    }
+}
+
+/**
+ * The texture over a fill, as a couple of light and dark paths drawn once each (rather than
+ * hundreds of separate lines), so it reads as cloth rather than paint.
+ */
+private fun DrawScope.drawWeave(r: androidx.compose.ui.geometry.Rect, weave: Weave, base: Color, unit: Float) {
+    val dim = base.luminanceApprox() < 0.4f
+    val light = Color.White.copy(alpha = if (dim) 0.07f else 0.16f)
+    val dark = Color.Black.copy(alpha = if (dim) 0.12f else 0.07f)
+    val lights = Path()
+    val darks = Path()
+    var lw = 0.8f * unit
+    var dw = 0.6f * unit
+    fun hLines(p: Path, step: Float, from: Float) { var y = r.top + from; while (y < r.bottom) { p.moveTo(r.left, y); p.lineTo(r.right, y); y += step } }
+    fun vLines(p: Path, step: Float, from: Float) { var x = r.left + from; while (x < r.right) { p.moveTo(x, r.top); p.lineTo(x, r.bottom); x += step } }
+    when (weave) {
+        Weave.TWILL -> {
+            val step = 3f * unit
+            val h = r.height
+            var d = r.left - h
+            while (d < r.right) {
+                lights.moveTo(d, r.bottom); lights.lineTo(d + h, r.top)
+                darks.moveTo(d + step / 2, r.bottom); darks.lineTo(d + step / 2 + h, r.top)
+                d += step
+            }
         }
-        drawPath(lights, light, style = androidx.compose.ui.graphics.drawscope.Stroke(0.8f * unit))
-        drawPath(darks, dark, style = androidx.compose.ui.graphics.drawscope.Stroke(0.6f * unit))
+        Weave.PLAIN, Weave.CANVAS -> {
+            val step = (if (weave == Weave.CANVAS) 3.6f else 2.4f) * unit
+            if (weave == Weave.CANVAS) { lw = 1.2f * unit; dw = 0.9f * unit }
+            hLines(lights, step, 0f); vLines(lights, step, step / 2)
+            hLines(darks, step, step / 2); vLines(darks, step, 0f)
+        }
+        Weave.KNIT -> {
+            // Columns of little Vs: each row a zigzag, light on top, dark just under.
+            val col = 3f * unit
+            val row = 2.6f * unit
+            var y = r.top - row
+            while (y < r.bottom + row) {
+                var x = r.left - col
+                lights.moveTo(x, y); darks.moveTo(x, y + row * 0.45f)
+                while (x < r.right + col) {
+                    lights.lineTo(x + col / 2, y + row); lights.lineTo(x + col, y)
+                    darks.lineTo(x + col / 2, y + row * 1.45f); darks.lineTo(x + col, y + row * 0.45f)
+                    x += col
+                }
+                y += row
+            }
+        }
+        Weave.RIB -> {
+            val step = 2.6f * unit
+            lw = 1.2f * unit; dw = 0.9f * unit
+            vLines(lights, step, 0f); vLines(darks, step, step / 2)
+        }
+        Weave.CORDUROY -> {
+            // Wide soft wales with a dark groove between.
+            val step = 4f * unit
+            lw = 2.2f * unit; dw = 0.8f * unit
+            vLines(lights, step, step * 0.4f); vLines(darks, step, 0f)
+        }
+        Weave.HERRINGBONE -> {
+            val col = 6f * unit
+            val step = 2.4f * unit
+            var x = r.left
+            var up = true
+            while (x < r.right) {
+                var y = r.top - col
+                while (y < r.bottom + col) {
+                    if (up) { lights.moveTo(x, y + col); lights.lineTo(x + col, y) } else { lights.moveTo(x, y); lights.lineTo(x + col, y + col) }
+                    y += step
+                }
+                darks.moveTo(x, r.top); darks.lineTo(x, r.bottom)
+                x += col
+                up = !up
+            }
+        }
+        Weave.RIPSTOP -> {
+            val fine = 2.2f * unit
+            hLines(lights, fine, 0f); vLines(lights, fine, fine / 2)
+            val grid = 13f * unit
+            dw = 1.1f * unit
+            hLines(darks, grid, grid / 2); vLines(darks, grid, grid / 2)
+        }
+        Weave.WAFFLE -> {
+            val cell = 5f * unit
+            lw = 1.4f * unit; dw = 0.8f * unit
+            hLines(lights, cell, 0f); vLines(lights, cell, 0f)
+            hLines(darks, cell, cell * 0.2f); vLines(darks, cell, cell * 0.2f)
+        }
+        Weave.SMOOTH -> return
+    }
+    drawPath(lights, light, style = androidx.compose.ui.graphics.drawscope.Stroke(lw))
+    drawPath(darks, dark, style = androidx.compose.ui.graphics.drawscope.Stroke(dw))
+}
+
+/**
+ * Your own colour: a big grid of swatches (hues from deep to pale, then greys) for contrast, plus a
+ * hex box for an exact colour.
+ */
+@Composable
+internal fun HexColourPicker(selected: Long?, tagPrefix: String, onPick: (Long) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        com.boro.notes.studio.SWATCHES.chunked(com.boro.notes.studio.SWATCH_COLUMNS).forEachIndexed { row, colours ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                colours.forEachIndexed { i, c ->
+                    val on = c == selected
+                    Box(
+                        Modifier.weight(1f).height(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(c))
+                            .border(if (on) 3.dp else 0.5.dp, if (on) cs.primary else cs.outline.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            .clickable { onPick(c) }.testTag("$tagPrefix-${row * com.boro.notes.studio.SWATCH_COLUMNS + i}"),
+                    )
+                }
+            }
+        }
+        var text by remember(selected) { mutableStateOf(selected?.let { com.boro.notes.studio.hex(it) } ?: "#") }
+        val parsed = com.boro.notes.studio.parseHex(text)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(parsed ?: selected ?: 0L)).border(1.dp, cs.outline, RoundedCornerShape(8.dp)))
+            androidx.compose.material3.OutlinedTextField(
+                value = text,
+                onValueChange = { v ->
+                    text = v.take(7)
+                    com.boro.notes.studio.parseHex(text)?.let { if (text.removePrefix("#").length == 6) onPick(it) }
+                },
+                label = { Text("Hex") },
+                singleLine = true,
+                isError = text.length > 1 && parsed == null && text.removePrefix("#").length >= 6,
+                modifier = Modifier.padding(start = 8.dp).weight(1f).testTag("$tagPrefix-hex"),
+            )
+        }
+    }
+}
+
+/** Fabric textures as little swatches, drawn in [colour]. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WeaveDots(selected: Weave, colour: Long, onPick: (Weave) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Weave.entries.forEach { wv ->
+                val on = wv == selected
+                Canvas(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+                        .border(if (on) 3.dp else 1.dp, if (on) cs.primary else cs.outline, RoundedCornerShape(8.dp))
+                        .clickable { onPick(wv) }.testTag("weave-${wv.name}"),
+                ) {
+                    val path = Path().apply { addRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size)) }
+                    fillFabric(path, Fabric(wv.label, colour, weave = wv), density * 1.4f)
+                }
+            }
+        }
+        Text(selected.label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }
 
