@@ -70,13 +70,22 @@ data class SketchPad(
     val photoRot: Float = 0f,
     val padW: Float = 1f,
     val padH: Float = PAD_HEIGHT,
+    /** Set for a Paint picture: the pixels live in a PNG and the pad is just its frame. */
+    val paint: PaintRef? = null,
 ) {
     /** Every stroke on every layer, bottom first. */
     val strokes: List<PadStroke> get() = layers.flatMap { it.strokes }
     val activeIndex: Int get() = active.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
     val activeLayer: PadLayer get() = layers.getOrElse(activeIndex) { PadLayer("1", "Layer 1") }
-    val isEmpty get() = layers.all { it.strokes.isEmpty() } && photo == null
+    val isEmpty get() = layers.all { it.strokes.isEmpty() } && photo == null && (paint == null || paint.rev == 0)
 }
+
+/**
+ * A Paint picture: [file] is its PNG in filesDir/images, [w] × [h] pixels on a [bg] background.
+ * [rev] goes up each time the PNG is saved (so thumbnails reload); 0 means nothing painted yet.
+ */
+@Serializable
+data class PaintRef(val file: String, val w: Int, val h: Int, val bg: Long = 0xFFFFFFFF, val rev: Int = 0)
 
 /** A side of the pad, for growing it. */
 enum class PadSide { LEFT, TOP, RIGHT, BOTTOM }

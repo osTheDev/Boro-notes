@@ -88,7 +88,7 @@ class TrashViewModel(
 ) : ViewModel() {
     private val studio = combine(projects.observeTrash(), ideas.observeTrash()) { pr, i ->
         pr.map { TrashItem(TrashKind.PROJECT, it.id, it.name.ifBlank { "Untitled project" }, it.deletedAt ?: 0) } +
-            i.map { TrashItem(TrashKind.IDEA, it.id, it.title.ifBlank { if (it.kind == com.boro.notes.data.IdeaKind.SKETCH) "Sketch" else "Collage" }, it.deletedAt ?: 0) }
+            i.map { TrashItem(TrashKind.IDEA, it.id, it.title.ifBlank { it.kindName }, it.deletedAt ?: 0) }
     }
 
     val items: StateFlow<List<TrashItem>> = combine(
