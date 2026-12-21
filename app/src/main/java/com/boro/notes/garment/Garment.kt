@@ -129,7 +129,16 @@ class FeatureToggle(val key: String, val label: String, val group: String, val g
 
 /** A fill on the base: the panel around ([x], [y]) is filled with [fabric] (an index into FABRICS). */
 @Serializable
-data class FillSeed(val x: Float, val y: Float, val fabric: Int)
+data class FillSeed(
+    val x: Float,
+    val y: Float,
+    val fabric: Int,
+    /** Your own colour (ARGB) instead of the fabric's. */
+    val colour: Long? = null,
+    val weave: com.boro.notes.studio.Weave? = null,
+) {
+    val cloth get() = com.boro.notes.studio.cloth(fabric, colour, weave)
+}
 
 /** What sits on one side of the garment: base fills, base marks and the pieces, bottom layer first. */
 @Serializable
@@ -152,10 +161,16 @@ data class Garment(
     val features: Features = Features(),
     /** The garment's own fabric (an index into FABRICS), or null for a plain line drawing. */
     val fabric: Int? = null,
+    /** Your own colour (ARGB) for the garment's fabric, and its texture. */
+    val colour: Long? = null,
+    val weave: com.boro.notes.studio.Weave? = null,
     val front: SideArt = SideArt(),
     val back: SideArt = SideArt(),
     val units: Units = Units.IN,
 ) {
+    /** The garment's own cloth, or null for a line drawing. */
+    val cloth get() = if (fabric == null && colour == null) null else com.boro.notes.studio.cloth(fabric ?: 0, colour, weave)
+
     fun art(side: GarmentSide) = if (side == GarmentSide.FRONT) front else back
     fun withArt(side: GarmentSide, art: SideArt) = if (side == GarmentSide.FRONT) copy(front = art) else copy(back = art)
 }
@@ -247,6 +262,8 @@ object Garments {
     /** A new garment generated from [profile] (or standard sizes). */
     fun create(kind: GarmentKind, fit: Fit, profile: Profile?, fabric: Int? = null): Garment = Garment(
         fabric = fabric,
+        // A hoodie is sweatshirt knit.
+        weave = if (kind == GarmentKind.HOODIE) com.boro.notes.studio.Weave.KNIT else null,
         kind = kind,
         fit = if (fit in kind.fits) fit else kind.fits.first(),
         body = profile?.body ?: emptyMap(),
@@ -623,12 +640,12 @@ object Garments {
     }
 
     /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
-    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int): Garment {
+    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null): Garment {
         val art = g.art(side)
         val existing = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
-        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric) else s }))
+        if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave) else s }))
         if (panel(g, side, at) == null) return g
-        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric)))
+        return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave)))
     }
 
     /** Takes away the base fill under [at]. */

@@ -475,4 +475,43 @@ class GarmentTest {
         assertNotNull(panel)
         assertTrue(Pieces.bounds(panel!!).height < 9f)
     }
+
+    @Test
+    fun fillsTakeYourOwnColourAndTexture() {
+        // Hex in and out, short forms, rubbish rejected.
+        assertEquals(0xFF1E2A47, com.boro.notes.studio.parseHex("#1e2a47"))
+        assertEquals(0xFFAABBCC, com.boro.notes.studio.parseHex("abc"))
+        assertNull(com.boro.notes.studio.parseHex("#12345"))
+        assertNull(com.boro.notes.studio.parseHex("#zzzzzz"))
+        assertEquals("#1E2A47", com.boro.notes.studio.hex(0xFF1E2A47))
+        // Lots of distinct swatches, all opaque.
+        val sw = com.boro.notes.studio.SWATCHES
+        assertTrue(sw.size >= 80)
+        assertTrue(sw.distinct().size > sw.size - 4)
+        assertTrue(sw.all { it ushr 24 == 0xFFL })
+        // A custom colour replaces the fabric's (and its stripe); the texture is kept.
+        val hickory = com.boro.notes.studio.cloth(5, 0xFF990000, com.boro.notes.studio.Weave.CORDUROY)!!
+        assertEquals(0xFF990000, hickory.base)
+        assertNull(hickory.stripe)
+        assertEquals(com.boro.notes.studio.Weave.CORDUROY, hickory.weave)
+        assertEquals(com.boro.notes.studio.FABRICS[5].stripe, com.boro.notes.studio.cloth(5)!!.stripe)
+        assertNull(com.boro.notes.studio.cloth(null))
+        // Panels and pieces keep it, through JSON.
+        val at = Pt(-6f, 30f)
+        val filled = Garments.fill(jean, GarmentSide.FRONT, at, 1, 0xFF336699, com.boro.notes.studio.Weave.KNIT)
+        val seed = filled.front.fills.single()
+        assertEquals(0xFF336699, seed.cloth!!.base)
+        assertEquals(com.boro.notes.studio.Weave.KNIT, seed.cloth!!.weave)
+        val (g2, id) = Pieces.add(filled, GarmentSide.FRONT, PieceKind.PATCH)
+        val g3 = Pieces.update(g2, GarmentSide.FRONT, id) { it.copy(colour = 0xFFFFCC00, weave = com.boro.notes.studio.Weave.RIPSTOP) }
+        val back = Garments.decode(Garments.encode(g3))!!
+        assertEquals(g3, back)
+        assertEquals(0xFFFFCC00, back.front.pieces.single().cloth!!.base)
+        // A hoodie starts out as knit; older garments with no colour still decode.
+        assertEquals(com.boro.notes.studio.Weave.KNIT, Garments.create(GarmentKind.HOODIE, Fit.BASIC, null, 0).cloth!!.weave)
+        assertNull(Garments.create(GarmentKind.JEAN, Fit.SLIM, null).cloth)
+        // A zip is a mark style, so it snaps and moves like the others.
+        val zipped = Marks.add(jean, GarmentSide.FRONT, Mark(listOf(1f, 3f, 1f, 8f), MarkStyle.ZIP))
+        assertEquals(MarkStyle.ZIP, Garments.decode(Garments.encode(zipped))!!.front.marks.single().style)
+    }
 }
