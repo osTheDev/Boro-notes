@@ -166,6 +166,11 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
 /** A milled tile drawn as a bitmap, kept for the next frame (it only changes with the swatch or the cell size). */
 private val swatchTiles = TileCache<Triple<com.boro.notes.studio.Swatch, Int, Int>>(48)
 
+/** The motif repeats themselves (cells, before they're drawn at a size). */
+private val motifTiles = object : LinkedHashMap<com.boro.notes.studio.Swatch, com.boro.notes.studio.Tile>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<com.boro.notes.studio.Swatch, com.boro.notes.studio.Tile>?) = size > 48
+}
+
 /** Cell size in px for a swatch at [unit]: a thread crossing, or a knit stitch (wider than tall). */
 internal fun swatchCell(s: com.boro.notes.studio.Swatch, unit: Float): Pair<Int, Int> {
     val knit = s.base == com.boro.notes.studio.Base.KNIT
@@ -176,12 +181,13 @@ internal fun swatchCell(s: com.boro.notes.studio.Swatch, unit: Float): Pair<Int,
 
 /** The swatch as a repeating shader brush starting at ([x], [y]), or null if it can't be made. */
 internal fun swatchBrush(s: com.boro.notes.studio.Swatch, unit: Float, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush? {
-    val t0 = com.boro.notes.studio.Loom.tile(s)
+    val motifKey = s.copy(name = "", id = "", sashiko = com.boro.notes.studio.Stitch.NONE, thread = null, patches = com.boro.notes.studio.Patching.NONE, stitchSize = 1f)
+    val t0 = synchronized(motifTiles) { motifTiles.getOrPut(motifKey) { com.boro.notes.studio.Loom.tile(s) } }
     var (cw, ch) = swatchCell(s, unit)
     // Keep a repeat under about 2 MP (a big plaid zoomed right in would otherwise be huge).
     while (t0.w * cw * t0.h * ch > 2_000_000 && (cw > 1 || ch > 1)) { cw = (cw * 3 / 4).coerceAtLeast(1); ch = (ch * 3 / 4).coerceAtLeast(1) }
     // Only the motif and colours shape this tile (not the name, sashiko or patches).
-    val key = Triple(s.copy(name = "", id = "", sashiko = com.boro.notes.studio.Stitch.NONE, thread = null, patches = com.boro.notes.studio.Patching.NONE, stitchSize = 1f), cw, ch)
+    val key = Triple(motifKey, cw, ch)
     val bmp = swatchTiles.get(key) {
         val t = t0
         val w = t.w * cw
