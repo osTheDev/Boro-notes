@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -120,6 +121,7 @@ private val TILES = listOf(
     HomeTile("DESIGNS", "Designs", Icons.Filled.Checkroom, 1, Section.DESIGNS),
     HomeTile("TASKS", "Tasks", Icons.Filled.TaskAlt, 2, Section.TASKS),
     HomeTile("TAROT", "Cards", Icons.Filled.Style, 4, Section.TAROT),
+    HomeTile("TV", "Fish Network", Icons.Filled.Tv, 3, Section.TV),
 )
 
 /** Something to pick up again from Home's recent strip. */
@@ -289,6 +291,7 @@ private fun subtitleFor(tile: HomeTile, s: HomeStats): String = when (tile.key) 
         add(if (s.openTodos == 1) "1 to-do" else "${s.openTodos} to-dos")
     }.joinToString(" · ")
     "TAROT" -> if (s.tarotOnMat == 0) "78 cards · the mat" else "${s.tarotOnMat} on the mat"
+    "TV" -> "Remote · slideshow · paint"
     else -> "Coming soon"
 }
 

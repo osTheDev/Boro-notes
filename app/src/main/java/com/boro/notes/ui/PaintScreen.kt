@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
@@ -137,6 +138,7 @@ private val PAINT_BASICS = listOf(
 
 private val CANVAS_SIZES = listOf(
     "Small" to (480 to 640), "Medium" to (720 to 960), "Large" to (1080 to 1440), "Square" to (960 to 960), "Wide" to (1280 to 720),
+    "TV 4:3" to (TV_PAINT_W to TV_PAINT_H),
 )
 
 /** Background colours: what the eraser paints and new canvas grows in. */
@@ -192,6 +194,8 @@ fun PaintScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>)
     DisposableEffect(id) { onDispose { ctrl?.finishPending(); save() } }
 
     val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var sendingToTv by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize().testTag(TAG_PAINT), color = cs.surface) {
         Column(Modifier.fillMaxSize()) {
             val c = ctrl
@@ -200,6 +204,25 @@ fun PaintScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>)
                     ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "paint-undo", enabled = c != null && (c.canUndo || c.floating != null || c.curve != null || c.polygon.isNotEmpty())) { c?.undo() }
                     ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "paint-redo", enabled = c?.canRedo == true) { c?.redo() }
                     if (c != null) CanvasCog(c, title = draft.idea.title, onBackground = { edits++ })
+                }
+                val sendToTv = LocalSendToTv.current
+                if (c != null && sendToTv != null) {
+                    Spacer(Modifier.width(4.dp))
+                    ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
+                        ToolButton(Icons.Filled.Tv, "Send to TV", "paint-send-tv") { sendingToTv = true }
+                    }
+                    if (sendingToTv) {
+                        SendToTvDialog(draft.idea.title, onSend = { caption, show ->
+                            c.finishPending()
+                            val r = c.raster
+                            val px = r.px.copyOf()
+                            val (w, h, bg) = Triple(r.w, r.h, c.bg)
+                            scope.launch {
+                                val jpeg = withContext(Dispatchers.Default) { paintingForTv(px, w, h, bg) }
+                                sendToTv(jpeg, caption, show)
+                            }
+                        }, onDismiss = { sendingToTv = false })
+                    }
                 }
             })
             if (c == null) {
