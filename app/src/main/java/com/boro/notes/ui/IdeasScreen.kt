@@ -201,12 +201,12 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        if (idea.kind == IdeaKind.SKETCH) Icons.Filled.Brush else Icons.Filled.Dashboard, null,
+                                        when { idea.isPaint -> Icons.Filled.Palette; idea.kind == IdeaKind.SKETCH -> Icons.Filled.Brush; else -> Icons.Filled.Dashboard }, null,
                                         tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        idea.title.ifBlank { if (idea.kind == IdeaKind.SKETCH) "Sketch" else "Collage" },
+                                        idea.title.ifBlank { idea.kindName },
                                         style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -237,6 +237,10 @@ private fun NewIdeaFab(vm: IdeasViewModel, modifier: Modifier) {
                 onClick = { open = false; vm.create(IdeaKind.SKETCH) }, modifier = Modifier.testTag("new-sketch"),
             )
             DropdownMenuItem(
+                text = { Text("Paint") }, leadingIcon = { Icon(Icons.Filled.Palette, null) },
+                onClick = { open = false; vm.createPaint() }, modifier = Modifier.testTag("new-paint"),
+            )
+            DropdownMenuItem(
                 text = { Text("Trace a photo") }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
                 onClick = { open = false; photos.camera() },
             )
@@ -252,6 +256,12 @@ private fun NewIdeaFab(vm: IdeasViewModel, modifier: Modifier) {
     }
 }
 
+/** A Paint picture (a sketch whose pixels live in a PNG). The content check is cheap: no JSON parse. */
+val Idea.isPaint: Boolean get() = kind == IdeaKind.SKETCH && content.contains("\"paint\":{")
+
+/** What to call an untitled idea. */
+val Idea.kindName: String get() = when { isPaint -> "Painting"; kind == IdeaKind.SKETCH -> "Sketch"; else -> "Collage" }
+
 @Composable
 fun IdeaThumbnail(idea: Idea, ideas: List<Idea>, designs: List<Design>, modifier: Modifier, depth: Int = 0) {
     when (idea.kind) {
@@ -260,12 +270,36 @@ fun IdeaThumbnail(idea: Idea, ideas: List<Idea>, designs: List<Design>, modifier
     }
 }
 
-/** Title, one-line note, collection and delete, above a sketch or collage. */
+/**
+ * Title, one-line note, collection and delete, above a sketch or collage. With [actions] (the most
+ * used tools of the screen, e.g. undo/redo and a cog) the collection moves into the ⋮ menu to make room.
+ */
 @Composable
-internal fun IdeaHeader(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>, what: String) {
+internal fun IdeaHeader(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>, what: String, actions: (@Composable () -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     var confirmDelete by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
+    var grouping by remember { mutableStateOf(false) }
+    @Composable
+    fun CollectionMenu() {
+        DropdownMenu(expanded = grouping, onDismissRequest = { grouping = false }) {
+            MenuLabel("Group it in")
+            collections.forEach { c ->
+                DropdownMenuItem(
+                    text = { Text(c) },
+                    trailingIcon = { if (c == draft.idea.collection) Text("✓") },
+                    onClick = { vm.setCollection(c); grouping = false },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("New collection…") }, leadingIcon = { Icon(Icons.Filled.Add, null) },
+                onClick = { grouping = false; naming = true }, modifier = Modifier.testTag("new-collection"),
+            )
+            if (draft.idea.collection != null) {
+                DropdownMenuItem(text = { Text("Not in a collection") }, onClick = { vm.setCollection(null); grouping = false })
+            }
+        }
+    }
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -275,42 +309,37 @@ internal fun IdeaHeader(draft: IdeaDraft, vm: IdeasViewModel, collections: List<
             PlainField(draft.idea.title, vm::rename, "Name this $what", MaterialTheme.typography.titleMedium, Modifier.testTag("idea-title"))
             PlainField(draft.idea.note, vm::setNote, "Add a note", MaterialTheme.typography.bodySmall.copy(color = cs.onSurfaceVariant))
         }
-        Box {
-            var open by remember { mutableStateOf(false) }
-            FilterChip(
-                selected = draft.idea.collection != null,
-                onClick = { open = true },
-                leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(16.dp)) },
-                label = { Text(draft.idea.collection ?: "Collection", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = IntrinsicWidthCap)) },
-                modifier = Modifier.testTag("idea-collection"),
-            )
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                MenuLabel("Group it in")
-                collections.forEach { c ->
-                    DropdownMenuItem(
-                        text = { Text(c) },
-                        trailingIcon = { if (c == draft.idea.collection) Text("✓") },
-                        onClick = { vm.setCollection(c); open = false },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("New collection…") }, leadingIcon = { Icon(Icons.Filled.Add, null) },
-                    onClick = { open = false; naming = true }, modifier = Modifier.testTag("new-collection"),
+        if (actions == null) {
+            Box {
+                FilterChip(
+                    selected = draft.idea.collection != null,
+                    onClick = { grouping = true },
+                    leadingIcon = { Icon(Icons.Filled.Folder, null, Modifier.size(16.dp)) },
+                    label = { Text(draft.idea.collection ?: "Collection", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = IntrinsicWidthCap)) },
+                    modifier = Modifier.testTag("idea-collection"),
                 )
-                if (draft.idea.collection != null) {
-                    DropdownMenuItem(text = { Text("Not in a collection") }, onClick = { vm.setCollection(null); open = false })
-                }
+                CollectionMenu()
             }
+        } else {
+            actions()
         }
         Box {
             var open by remember { mutableStateOf(false) }
-            IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "More") }
+            IconButton(onClick = { open = true }, modifier = Modifier.testTag("idea-more")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                if (actions != null) {
+                    DropdownMenuItem(
+                        text = { Text(draft.idea.collection?.let { "Collection: $it" } ?: "Add to a collection") },
+                        leadingIcon = { Icon(Icons.Filled.Folder, null) },
+                        onClick = { open = false; grouping = true }, modifier = Modifier.testTag("idea-collection"),
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Delete $what") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
                     onClick = { open = false; confirmDelete = true },
                 )
             }
+            if (actions != null) CollectionMenu()
         }
     }
     if (confirmDelete) ConfirmDeleteDialog("this $what", onConfirm = vm::deleteOpen, onDismiss = { confirmDelete = false })
@@ -374,7 +403,7 @@ internal fun TextPrompt(title: String, hint: String, initial: String, onDone: (S
 fun IdeaEditor(draft: IdeaDraft, vm: IdeasViewModel, designs: List<Design>) {
     val collections by vm.collections.collectAsStateWithLifecycle()
     when (draft.idea.kind) {
-        IdeaKind.SKETCH -> SketchPadScreen(draft, vm, collections)
+        IdeaKind.SKETCH -> if (draft.pad.paint != null) PaintScreen(draft, vm, collections) else SketchPadScreen(draft, vm, collections)
         IdeaKind.COLLAGE -> CollageEditor(draft, vm, collections, designs)
     }
 }

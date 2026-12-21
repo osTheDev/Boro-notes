@@ -112,10 +112,10 @@ fun rememberPhotoSource(onPhoto: (String) -> Unit): PhotoSource {
 
 /** A photo stored in the app's images, loaded off the main thread. */
 @Composable
-fun rememberStoredImage(file: String?): ImageBitmap? {
+fun rememberStoredImage(file: String?, version: Any? = null): ImageBitmap? {
     val context = LocalContext.current
     var bitmap by remember(file) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file) {
+    LaunchedEffect(file, version) {
         bitmap = if (file == null) null else withContext(Dispatchers.IO) { loadImage(context, file) }
     }
     return bitmap
@@ -232,6 +232,17 @@ val PAD_PAPER = Color(0xFFFBF8F1)
 @Composable
 fun PadSurface(pad: SketchPad, width: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, overlay: DrawScope.(unit: Float) -> Unit = {}) {
     val unitDp = width / pad.padW
+    val paint = pad.paint
+    if (paint != null) {
+        // A Paint picture: its pixels, kept crisp (no smoothing) like MS Paint.
+        val bitmap = rememberStoredImage(paint.file, paint.rev)
+        Box(modifier.size(width, unitDp * pad.padH).clipToBounds().background(Color(paint.bg))) {
+            if (bitmap != null) {
+                Image(bitmap, null, contentScale = ContentScale.FillBounds, filterQuality = androidx.compose.ui.graphics.FilterQuality.None, modifier = Modifier.matchParentSize())
+            }
+        }
+        return
+    }
     Box(modifier.size(width, unitDp * pad.padH).clipToBounds().background(PAD_PAPER).drawBehind { drawGrain(0.8f) }) {
         if (pad.photo != null && pad.showPhoto) {
             val bitmap = rememberStoredImage(pad.photo)
@@ -257,7 +268,7 @@ fun PadSurface(pad: SketchPad, width: androidx.compose.ui.unit.Dp, modifier: Mod
 /** A small, read-only view of a sketch, fitted into [modifier]'s box. */
 @Composable
 fun PadThumbnail(pad: SketchPad, modifier: Modifier) {
-    BoxWithConstraints(modifier.background(PAD_PAPER).drawBehind { drawGrain(0.8f) }, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.background(PAD_PAPER).drawBehind { drawGrain(0.8f) }.testTag(if (pad.paint != null) "paint-thumb" else "pad-thumb"), contentAlignment = Alignment.Center) {
         val w = minOf(maxWidth, maxHeight * (pad.padW / pad.padH))
         PadSurface(pad, w)
     }
