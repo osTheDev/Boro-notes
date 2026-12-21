@@ -342,6 +342,40 @@ class StudioTest {
     }
 
     @Test
+    fun noteHandlesStretchAndKeepTheOppositeEdge() {
+        val B = com.boro.notes.studio.Board
+        val note = CollageItem("n", CollageKind.TEXT, text = "Potato sack duffel bag", x = 0.2f, y = 0.3f, w = 0.3f)
+        val h = note.noteH
+        // The right-middle handle widens it; left edge, top and height stay; text keeps its size.
+        assertEquals(3, B.noteHandleAt(note, h, 0.5f, 0.3f + h / 2, 0.02f))
+        val wide = B.resizeNote(note, h, 3, 0.2f, 0.05f)
+        assertEquals(0.2f, wide.x, 1e-4f)
+        assertEquals(0.3f, wide.y, 1e-4f)
+        assertEquals(0.5f, wide.w, 1e-4f)
+        assertEquals(h, wide.h, 1e-4f)
+        assertEquals(0.3f, wide.textW, 1e-4f)
+        // The top-left corner moves both its edges; the bottom-right stays.
+        val tl = B.resizeNote(note, h, 0, -0.1f, -0.1f)
+        assertEquals(0.1f, tl.x, 1e-4f)
+        assertEquals(0.2f, tl.y, 1e-4f)
+        assertEquals(0.5f, tl.x + tl.w, 1e-4f)
+        assertEquals(0.3f + h, tl.y + tl.h, 1e-4f)
+        // It never squashes past the text's height.
+        assertEquals(0.2f, B.resizeNote(note, h, 5, 0f, -1f, minH = 0.2f).h, 1e-4f)
+        // A turned note keeps its opposite edge's middle where it was on the board.
+        val turned = note.copy(rot = 90f)
+        fun leftMid(n: CollageItem): Pt {
+            val (cx, cy) = n.x + n.w / 2 to n.y + n.noteH / 2
+            // Left middle in the note's frame is (-w/2, 0) from the centre; turned 90° it is (0, -w/2).
+            return Pt(cx, cy - n.w / 2)
+        }
+        val stretched = B.resizeNote(turned, h, 3, 0.2f, 0f)
+        assertEquals(leftMid(turned).x, leftMid(stretched).x, 1e-4f)
+        assertEquals(leftMid(turned).y, leftMid(stretched).y, 1e-4f)
+        assertEquals(stretched, StudioJson.collage(StudioJson.encode(Collage(items = listOf(stretched)))).items.first())
+    }
+
+    @Test
     fun cropInPlaceKeepsThePhotoStill() {
         val B = com.boro.notes.studio.Board
         // A 2:1 photo, 0.4 wide at (0.1, 0.2): full height 0.2.
