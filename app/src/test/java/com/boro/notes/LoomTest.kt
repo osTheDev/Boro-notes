@@ -106,4 +106,50 @@ class LoomTest {
         // Old designs (no swatch) still read.
         assertNotNull(Garments.decode(Garments.encode(g.copy(swatch = null))))
     }
+
+    @Test
+    fun everySashikoHasStitchesInsideItsRepeat() {
+        for (k in com.boro.notes.studio.Stitch.entries) {
+            val t = Loom.stitches(k, 5)
+            if (k == com.boro.notes.studio.Stitch.NONE) { assertTrue(t == null); continue }
+            assertNotNull(t)
+            assertTrue("$k", t!!.w > 0f && t.h > 0f && t.lines.isNotEmpty())
+            t.lines.forEach { assertTrue("$k polyline", it.size >= 4 && it.size % 2 == 0) }
+        }
+        // Hitomezashi follows its seed.
+        val a = Loom.stitches(com.boro.notes.studio.Stitch.HITOMEZASHI, 1)!!.lines.map { it.toList() }
+        assertEquals(a, Loom.stitches(com.boro.notes.studio.Stitch.HITOMEZASHI, 1)!!.lines.map { it.toList() })
+    }
+
+    @Test
+    fun patchesCountAndSitInTheRepeat() {
+        val s = Loom.roll(Random(8))
+        assertTrue(Loom.patches(s).isEmpty())
+        for (p in com.boro.notes.studio.Patching.entries) {
+            val list = Loom.patches(s.copy(patches = p))
+            assertEquals(p.count, list.size)
+            list.forEach { assertTrue(it.x in 0f..1f && it.y in 0f..1f && it.w > 0f && it.h > 0f) }
+        }
+    }
+
+    @Test
+    fun sashikoAndPatchesStayThroughShufflesUnlessSurprised() {
+        val r = Random(12)
+        val a = Loom.roll(r).copy(sashiko = com.boro.notes.studio.Stitch.ASANOHA, patches = com.boro.notes.studio.Patching.FEW, thread = 0xFFB3362E)
+        val b = Loom.roll(r, a)
+        assertEquals(a.sashiko, b.sashiko)
+        assertEquals(a.patches, b.patches)
+        assertEquals(a.thread, b.thread)
+        // Surprise: over a few shuffles some come stitched and some plain.
+        val rolls = (0 until 40).map { Loom.roll(r, a, extras = true) }
+        assertTrue(rolls.any { it.sashiko == com.boro.notes.studio.Stitch.NONE } && rolls.any { it.sashiko != com.boro.notes.studio.Stitch.NONE })
+        assertTrue(rolls.any { it.patches != com.boro.notes.studio.Patching.NONE })
+        // Thread stands out on dark and pale cloth.
+        val dark = a.copy(colours = listOf(0xFF1B2238, 0xFF888888), thread = null)
+        val pale = a.copy(colours = listOf(0xFFEDE4CF, 0xFF888888), thread = null)
+        assertTrue(Loom.lightness(dark.threadColour) > 0.6f)
+        assertTrue(Loom.lightness(pale.threadColour) < 0.4f)
+        // And it all survives the JSON.
+        assertEquals(listOf(a), Loom.decode(Loom.encode(listOf(a))))
+    }
 }
