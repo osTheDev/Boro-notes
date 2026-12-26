@@ -389,8 +389,8 @@ private fun BlockTools(editor: DocEditor, block: Block, label: Boolean) {
             }
         }
         ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
-            ToolButton(Icons.Filled.ArrowUpward, "Move up", "block-up") { editor.update(editor.doc.move(block.id, -1)) }
-            ToolButton(Icons.Filled.ArrowDownward, "Move down", "block-down") { editor.update(editor.doc.move(block.id, 1)) }
+            ToolButton(Icons.Filled.ArrowUpward, "Move up", "block-up") { editor.step(block.id, down = false) }
+            ToolButton(Icons.Filled.ArrowDownward, "Move down", "block-down") { editor.step(block.id, down = true) }
         }
         ToolGroup(cs.errorContainer, cs.onErrorContainer) {
             ToolButton(Icons.Filled.Delete, "Delete $name", "block-delete") {

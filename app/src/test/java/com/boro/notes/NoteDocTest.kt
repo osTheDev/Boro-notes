@@ -4,12 +4,14 @@ import com.boro.notes.notes.CheckBlock
 import com.boro.notes.notes.ColumnsBlock
 import com.boro.notes.notes.DividerBlock
 import com.boro.notes.notes.DrawingBlock
+import com.boro.notes.notes.HtmlLines
 import com.boro.notes.notes.ImageBlock
 import com.boro.notes.notes.InkStroke
 import com.boro.notes.notes.NoteDoc
 import com.boro.notes.notes.PaperPattern
 import com.boro.notes.notes.PaperColor
 import com.boro.notes.notes.Paper
+import com.boro.notes.notes.Spot
 import com.boro.notes.notes.TableBlock
 import com.boro.notes.notes.TextBlock
 import com.boro.notes.notes.TextKind
@@ -71,11 +73,83 @@ class NoteDocTest {
         assertEquals(1, TableBlock.blank(1, 1).removeRow(0).rowCount)
     }
 
+    /** The blocks as a short sketch: text as its lines, anything else as its id. */
+    private fun NoteDoc.sketch() = blocks.map { b ->
+        (b as? TextBlock)?.let { t -> HtmlLines.split(t.html).joinToString("|") { if (it.blank) "_" else NoteDoc.stripHtml(it.html) } } ?: b.id
+    }
+
+    private val photo = ImageBlock("photo", "x.jpg")
+
     @Test
     fun movingBlocks() {
-        val doc = NoteDoc(listOf(TextBlock("a"), DividerBlock("b"), TextBlock("c")))
-        assertEquals(listOf("b", "a", "c"), doc.move("b", -1).blocks.map { it.id })
-        assertEquals(doc, doc.move("a", -1))
+        val doc = NoteDoc(listOf(CheckBlock("a", "x"), DividerBlock("b"), CheckBlock("c", "y"), TextBlock("t")))
+        assertEquals(listOf("b", "a", "c", "t"), doc.step("b", down = false).blocks.map { it.id })
+        assertEquals(listOf("a", "c", "b", "t"), doc.step("b", down = true).blocks.map { it.id })
+        assertEquals(doc, doc.step("a", down = false))
+    }
+
+    @Test
+    fun photoStepsThroughTextALineAtATime() {
+        val text = "<p>One</p><p>Two <b>bold</b></p><p>Three</p>"
+        var doc = NoteDoc(listOf(TextBlock("t", text), photo, TextBlock("end")))
+        val seen = mutableListOf<List<String>>()
+        repeat(4) { doc = doc.step("photo", down = false); seen += doc.sketch() }
+        assertEquals(
+            listOf(
+                listOf("One|Two bold", "photo", "Three"),
+                listOf("One", "photo", "Two bold|Three"),
+                listOf("photo", "One|Two bold|Three"),
+                listOf("photo", "One|Two bold|Three"),
+            ),
+            seen,
+        )
+        // Back down: the text closes up behind it with its formatting, and it stops at the bottom.
+        repeat(5) { doc = doc.step("photo", down = true) }
+        assertEquals(listOf("One|Two bold|Three", "photo", ""), doc.sketch())
+        assertEquals(text, (doc.blocks[0] as TextBlock).html)
+    }
+
+    @Test
+    fun blankLinesStayWhereTheyWereWhenAPhotoPasses() {
+        val text = "<p>One</p><br><br><p>Two</p>"
+        var doc = NoteDoc(listOf(TextBlock("t", text), photo, TextBlock("end")))
+        doc = doc.step("photo", down = false)
+        assertEquals(listOf("One", "photo", "_|_|Two"), doc.sketch())
+        doc = doc.step("photo", down = true)
+        assertEquals(text, (doc.blocks[0] as TextBlock).html)
+    }
+
+    @Test
+    fun photoSplitsAndRejoinsLists() {
+        val text = "<p>Buy</p><ul><li>Thread</li><ul><li>Red</li></ul><li>Pins</li></ul><p>Done</p>"
+        val doc = NoteDoc(listOf(TextBlock("t", text), photo, TextBlock("end")))
+        val inside = doc.moveTo("photo", Spot("t", 3))
+        assertEquals("<p>Buy</p><ul><li>Thread</li><ul><li>Red</li></ul></ul>", (inside.blocks[0] as TextBlock).html)
+        assertEquals("<ul><li>Pins</li></ul><p>Done</p>", (inside.blocks[2] as TextBlock).html)
+        val back = inside.moveTo("photo", Spot(inside.blocks[2].id, 2))
+        assertEquals(text, (back.blocks[0] as TextBlock).html)
+    }
+
+    @Test
+    fun differentTextStylesAreNotJoined() {
+        val doc = NoteDoc(listOf(TextBlock("a", "<p>Head</p>", TextKind.HEADING), photo, TextBlock("b", "<p>Body</p>")))
+        assertEquals(listOf("a", "b", "photo"), doc.step("photo", down = true).blocks.map { it.id }.take(3))
+    }
+
+    @Test
+    fun insertingInTextGoesUnderTheCursorsLine() {
+        val doc = NoteDoc(listOf(TextBlock("t", "<p>One</p><br><p>Two</p>")))
+        assertEquals(listOf("One", "photo", "_|Two"), doc.insertInText("t", 0, photo).sketch())
+        // On the empty line, the photo sits under the words above and the empty line stays below it.
+        assertEquals(listOf("One", "photo", "_|Two"), doc.insertInText("t", 1, photo).sketch())
+        assertEquals(listOf("One|_|Two", "photo", ""), doc.insertInText("t", 2, photo).sketch())
+        assertEquals(listOf("", "photo", ""), NoteDoc(listOf(TextBlock("t"))).insertInText("t", 0, photo).sketch())
+    }
+
+    @Test
+    fun oldPlainTextCanBeSplitToo() {
+        val doc = NoteDoc(listOf(TextBlock("t", text = "a < b\n\nc"), photo))
+        assertEquals(listOf("a < b", "photo", "_|c"), doc.step("photo", down = false).sketch())
     }
 
     @Test
