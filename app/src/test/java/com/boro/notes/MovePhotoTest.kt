@@ -70,10 +70,11 @@ class MovePhotoTest {
     }
 
     private fun hold(tag: String, to: () -> Offset) {
+        // Measured before the hold: picking the photo up shows its caption, which moves its middle.
+        val end = to()
         rule.onNodeWithTag(tag).performTouchInput { down(center) }
         rule.mainClock.advanceTimeBy(1_000)
         // In steps, as a finger moves.
-        val end = to()
         rule.onNodeWithTag(tag).performTouchInput {
             repeat(10) { moveBy(end / 10f) }
         }
@@ -82,8 +83,11 @@ class MovePhotoTest {
         rule.waitForIdle()
     }
 
-    @Test
-    fun holdAndDragDropsBetweenLines() {
+    // A little above and below the gap: both are nearer to it than to the next gap.
+    @Test fun holdAndDragDropsInTheGapJustBelowTheFinger() = dragNearTheMiddleGap(-8f)
+    @Test fun holdAndDragDropsInTheGapJustAboveTheFinger() = dragNearTheMiddleGap(8f)
+
+    private fun dragNearTheMiddleGap(offDp: Float) {
         val vm = NotesViewModel(FakeNoteRepository(listOf(Note(id = 1, title = "Moss", body = "x", content = doc.encode()))), SavedStateHandle())
         vm.open(1)
         rule.setContent { NotesScreen(vm) }
@@ -94,7 +98,7 @@ class MovePhotoTest {
             val image = rule.onNodeWithTag(TAG_NOTE_IMAGE).getUnclippedBoundsInRoot()
             val text = rule.onAllNodes(hasSetTextAction() and hasAnyAncestor(hasTestTag(TAG_NOTE_EDITOR)))[0].getUnclippedBoundsInRoot()
             val dy = (text.top + text.bottom) / 2 - (image.top + image.bottom) / 2
-            Offset(0f, with(rule.density) { dy.toPx() })
+            Offset(0f, with(rule.density) { dy.toPx() + offDp * density })
         }
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -140,6 +144,8 @@ class MovePhotoTest {
         rule.waitForIdle()
 
         assertEquals(start, vm.spreadStart())
-        rule.waitUntil(5_000) { journals.pages.value.any { it.title == "Moss" && NoteDoc.load(it.content, "").indexOf("photo") == 0 } }
+        val page = (vm.drafts.value.values + listOfNotNull(vm.page.value)).last { it.title == "Moss" }
+        val saved = NoteDoc.load(page.content, "")
+        assertEquals(saved.encode(), 0, saved.indexOf("photo"))
     }
 }
