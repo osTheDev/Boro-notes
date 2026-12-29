@@ -1,6 +1,7 @@
 package com.boro.notes.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -59,12 +61,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.boro.notes.tv.CAPTION_MAX
 import com.boro.notes.tv.Crop4x3
+import com.boro.notes.tv.PhotoUpload
+import com.boro.notes.tv.TV_PIC_H
+import com.boro.notes.tv.TV_PIC_W
+import com.boro.notes.tv.TV_THUMB_H
+import com.boro.notes.tv.TV_THUMB_W
 import com.boro.notes.tv.TV_ASPECT
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 const val TAG_TV_CROP = "tv-crop"
 
@@ -78,12 +85,17 @@ internal fun CropDialog(
     file: String,
     left: Int,
     albums: List<String>,
-    onAdd: (jpeg: ByteArray, caption: String, album: String, showNow: Boolean) -> Unit,
+    onAdd: (upload: PhotoUpload, caption: String, album: String, showNow: Boolean) -> Unit,
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val image by produceState<ImageBitmap?>(null, file) { value = withContext(Dispatchers.IO) { loadImage(context, file) } }
+    // The stored copy at full size (at most 2048 px), so the TV's 1280 × 960 picture stays sharp.
+    val image by produceState<ImageBitmap?>(null, file) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(PaintController.fileFor(context, file).path)?.asImageBitmap() }.getOrNull()
+        }
+    }
     var crop by remember(file) { mutableStateOf(Crop4x3()) }
     var caption by remember(file) { mutableStateOf("") }
     var album by remember(file) { mutableStateOf("") }
@@ -93,8 +105,8 @@ internal fun CropDialog(
         val img = image ?: return
         busy = true
         scope.launch {
-            val jpeg = withContext(Dispatchers.Default) { cropToJpeg(img, crop) }
-            onAdd(jpeg, caption, album, show)
+            val upload = withContext(Dispatchers.Default) { cropUpload(img, crop) }
+            onAdd(upload, caption, album, show)
             onDone()
         }
     }
@@ -118,7 +130,7 @@ internal fun CropDialog(
                 }
                 CropSurface(image, crop, { crop = it }, Modifier.widthIn(max = 720.dp).fillMaxWidth())
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(caption, { caption = it }, label = { Text("Caption") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("tv-crop-caption"))
+                    OutlinedTextField(caption, { caption = it.take(CAPTION_MAX) }, label = { Text("Caption") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("tv-crop-caption"))
                     OutlinedTextField(album, { album = it }, label = { Text("Album") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (albums.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -190,12 +202,17 @@ private fun CropSurface(image: ImageBitmap?, crop: Crop4x3, onCrop: (Crop4x3) ->
     }
 }
 
-/** Cuts the frame out of the photo and saves it as a JPEG no bigger than the TV needs. */
-internal fun cropToJpeg(image: ImageBitmap, crop: Crop4x3): ByteArray {
+/**
+ * Everything the Pi asks for a new photo: the frame cut out at exactly 1280 × 960, a 320 × 240 thumb,
+ * the uncropped photo at most 1600 px long, and where the frame sat.
+ */
+internal fun cropUpload(image: ImageBitmap, crop: Crop4x3): PhotoUpload {
     val src = image.asAndroidBitmap()
     val r = crop.rect(src.width, src.height)
-    val (w, h) = Crop4x3.outputSize(r)
     val cut = Bitmap.createBitmap(src, r.left, r.top, r.width, r.height)
-    val out = if (cut.width == w && cut.height == h) cut else Bitmap.createScaledBitmap(cut, w, h, true)
-    return ByteArrayOutputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it); it.toByteArray() }
+    val pic = Bitmap.createScaledBitmap(cut, TV_PIC_W, TV_PIC_H, true)
+    val thumb = Bitmap.createScaledBitmap(pic, TV_THUMB_W, TV_THUMB_H, true)
+    val (ow, oh) = Crop4x3.origSize(src.width, src.height)
+    val orig = if (ow == src.width) src else Bitmap.createScaledBitmap(src, ow, oh, true)
+    return PhotoUpload(jpeg(pic), jpeg(thumb), jpeg(orig), crop.toTv())
 }
