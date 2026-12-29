@@ -92,6 +92,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -389,11 +391,17 @@ private fun DrawScope.drawPiece(
     val dash = PathEffect.dashPathEffect(floatArrayOf(STITCH_ON, STITCH_OFF))
     // Screen pixels between topstitch rows (w is density / zoom).
     val rowGapOnScreen = PieceGeo.ROW_GAP * scale * density / w
+    // The cloth is filled on screen (not inside the inch transform) so its texture tiles are drawn
+    // at screen size, the same as the garment's own fabric.
+    val toScreen = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(origin.x, origin.y) }
+    geo.fills.forEachIndexed { i, fill ->
+        // A piece covers what's under it, like real cloth; with no fill of its own it's cut from the garment's fabric.
+        val fabric = p.cloth ?: garmentFabric
+        val onScreen = android.graphics.Path(fill.asAndroidPath()).apply { transform(toScreen) }.asComposePath()
+        if (fabric != null) fillFabric(onScreen, fabric, w * 0.9f) else drawPath(onScreen, inks.paper)
+    }
     withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
-        geo.fills.forEachIndexed { i, fill ->
-            // A piece covers what's under it, like real cloth; with no fill of its own it's cut from the garment's fabric.
-            val fabric = p.cloth ?: garmentFabric
-            if (fabric != null) fillFabric(fill, fabric, w * 0.9f * k) else drawPath(fill, inks.paper)
+        geo.fills.forEachIndexed { i, _ ->
             geo.pattern?.let { pat ->
                 clipPath(geo.clips[i]) {
                     drawPath(

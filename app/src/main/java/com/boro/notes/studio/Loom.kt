@@ -52,6 +52,39 @@ enum class Harmony(val label: String) {
     TONAL("Tonal"),
 }
 
+/** Sashiko stitched over a milled fabric. */
+@Serializable
+enum class Stitch(val label: String) {
+    NONE("None"),
+    JUJI("Crosses"),
+    HITOMEZASHI("Hitomezashi"),
+    ASANOHA("Hemp leaf"),
+    KIKKO("Tortoiseshell"),
+    SHIPPO("Seven treasures"),
+    RUNNING("Running rows"),
+}
+
+/** Thread colours for sashiko: the classic ecru and white on indigo, and a few more. */
+val SASHIKO_THREADS: List<Pair<String, Long>> = listOf(
+    "Ecru" to 0xFFEDE4CF, "White" to 0xFFF8F6F0, "Indigo" to 0xFF26324F, "Red" to 0xFFB3362E,
+    "Ochre" to 0xFFC8962E, "Charcoal" to 0xFF2A2826,
+)
+
+/** How many boro patches sit on the cloth. */
+@Serializable
+enum class Patching(val label: String, val count: Int) {
+    NONE("None", 0),
+    FEW("A few", 2),
+    LOTS("Lots", 4),
+    BORO("Boro", 7),
+}
+
+/** A boro patch in a patch repeat: position and size as fractions of the repeat, and its colour. */
+data class Patch(val x: Float, val y: Float, val w: Float, val h: Float, val colour: Long)
+
+/** One repeat of sashiko: [w] x [h] in stitch-grid units, the stitched lines as polylines (x, y pairs). */
+class StitchTile(val w: Float, val h: Float, val lines: List<FloatArray>)
+
 /** One generated fabric. [colours] are opaque ARGB, ground first; the motif uses the first few. */
 @Serializable
 data class Swatch(
@@ -66,7 +99,15 @@ data class Swatch(
     val name: String = "",
     /** Set once it's in your swatch book. */
     val id: String = "",
+    /** Sashiko stitched on top, its thread (null = ecru on dark cloth, indigo on pale) and grid size (1 = normal). */
+    val sashiko: Stitch = Stitch.NONE,
+    val thread: Long? = null,
+    val stitchSize: Float = 1f,
+    /** Boro patches on top. */
+    val patches: Patching = Patching.NONE,
 ) {
+    /** The sashiko thread, picked to stand out if you haven't chosen one. */
+    val threadColour: Long get() = thread ?: if (Loom.lightness(ground) < 0.5f) SASHIKO_THREADS[0].second else SASHIKO_THREADS[2].second
     val ground: Long get() = colours.firstOrNull() ?: 0xFF888888
     val base: Base get() = weave.base
 }
@@ -96,7 +137,7 @@ object Loom {
      * A new swatch. [base] limits the textures (null = woven or knit), [harmony] the colours (null
      * = any); [locks] keep parts of [from].
      */
-    fun roll(random: Random, from: Swatch? = null, locks: Locks = Locks(), base: Base? = null, harmony: Harmony? = null): Swatch {
+    fun roll(random: Random, from: Swatch? = null, locks: Locks = Locks(), base: Base? = null, harmony: Harmony? = null, extras: Boolean = false): Swatch {
         val keepBase = locks.base && from != null
         val weave = if (keepBase) from!!.weave else {
             val pool = (base?.weaves() ?: (Base.WOVEN.weaves() + Base.KNIT.weaves())).let { p -> if (from != null && p.size > 1) p - from.weave else p }
@@ -111,7 +152,13 @@ object Loom {
         val keepColours = locks.colours && from != null
         val h = if (keepColours) from!!.harmony else harmony ?: Harmony.entries[random.nextInt(Harmony.entries.size)]
         val colours = if (keepColours) from!!.colours else palette(h, random)
-        val s = Swatch(weave, motif, h, colours, seed, from?.scale ?: 1f)
+        // Sashiko and patches stay as you set them, unless the shuffle may surprise you with them.
+        val sashiko = if (extras) (if (random.nextFloat() < 0.55f) Stitch.entries[1 + random.nextInt(Stitch.entries.size - 1)] else Stitch.NONE) else from?.sashiko ?: Stitch.NONE
+        val patches = if (extras) (if (random.nextFloat() < 0.5f) Patching.entries[1 + random.nextInt(Patching.entries.size - 1)] else Patching.NONE) else from?.patches ?: Patching.NONE
+        val s = Swatch(
+            weave, motif, h, colours, seed, from?.scale ?: 1f,
+            sashiko = sashiko, thread = if (extras) null else from?.thread, stitchSize = from?.stitchSize ?: 1f, patches = patches,
+        )
         return s.copy(name = if (keepColours && keepMotif && keepBase) from!!.name else name(s, random))
     }
 
@@ -223,6 +270,101 @@ object Loom {
         val word = colourWord(accent).let { a -> colourWord(s.ground).let { g -> if (g == a) a else "$a & $g" } }
         val knit = if (s.base == Base.KNIT) " knit" else ""
         return "${PLACES[random.nextInt(PLACES.size)]} $word ${s.motif.label.lowercase()}$knit"
+    }
+
+    /**
+     * The boro patches in one patch repeat (a square that tiles): offcuts in the swatch's other
+     * colours, or a shade off its ground, laid so they overlap like real mending.
+     */
+    fun patches(s: Swatch): List<Patch> {
+        val n = s.patches.count
+        if (n == 0) return emptyList()
+        val r = Random(s.seed * 17 + 3)
+        return (0 until n).map { i ->
+            val w = 0.18f + r.nextFloat() * (if (s.patches == Patching.BORO) 0.32f else 0.22f)
+            val h = 0.16f + r.nextFloat() * (if (s.patches == Patching.BORO) 0.3f else 0.2f)
+            // Mostly offcuts of the same cloth (a shade off), now and then one of its other colours, toned down.
+            val base = if (r.nextFloat() < 0.35f && s.colours.size > 2) {
+                Loom.blend(s.colours[2 + r.nextInt(s.colours.size - 2)].toInt(), s.ground.toInt()).toLong() and 0xFFFFFFFFL
+            } else s.ground
+            Patch(r.nextFloat(), r.nextFloat(), w, h, shade(base, (r.nextFloat() - 0.5f) * 0.16f + if (i % 2 == 0) 0.05f else -0.05f))
+        }
+    }
+
+    /** [argb] made lighter (+) or darker (-) by [d] in lightness. */
+    fun shade(argb: Long, d: Float): Long = hsl(hue(argb), saturation(argb), (lightness(argb) + d).coerceIn(0.05f, 0.95f))
+
+    /** One repeat of [kind] sashiko, in stitch-grid units (one unit = one grid square). */
+    fun stitches(kind: Stitch, seed: Int = 0): StitchTile? {
+        val sq3 = kotlin.math.sqrt(3f)
+        fun l(vararg v: Float) = v
+        return when (kind) {
+            Stitch.NONE -> null
+            // A cross at every grid point (jujizashi).
+            Stitch.JUJI -> StitchTile(1f, 1f, listOf(l(-0.25f, 0f, 0.25f, 0f), l(0f, -0.25f, 0f, 0.25f)))
+            Stitch.HITOMEZASHI -> {
+                // Each row and column starts on or off its first stitch: the seed picks which, and the pattern grows from it.
+                val n = 8
+                val r = Random(seed)
+                val rows = BooleanArray(n) { r.nextBoolean() }
+                val cols = BooleanArray(n) { r.nextBoolean() }
+                val out = ArrayList<FloatArray>()
+                for (j in 0 until n) for (k in 0 until n / 2) {
+                    val x = (2 * k + if (rows[j]) 1 else 0) * 0.5f
+                    out += l(x, j * 0.5f, x + 0.5f, j * 0.5f)
+                }
+                for (i in 0 until n) for (k in 0 until n / 2) {
+                    val y = (2 * k + if (cols[i]) 1 else 0) * 0.5f
+                    out += l(i * 0.5f, y, i * 0.5f, y + 0.5f)
+                }
+                StitchTile(n * 0.5f, n * 0.5f, out)
+            }
+            Stitch.ASANOHA -> {
+                // A triangle grid with each triangle's middle joined to its corners: the hemp leaf star.
+                val a = 1.2f
+                val h = a * sq3 / 2f
+                val out = ArrayList<FloatArray>()
+                out += l(0f, 0f, a, 0f); out += l(0f, h, a, h)
+                out += l(0f, 0f, a / 2f, h); out += l(a, 0f, a / 2f, h); out += l(a / 2f, h, a, 2 * h); out += l(a / 2f, h, 0f, 2 * h)
+                out += l(-a / 2f, h, 0f, 0f)
+                fun star(x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float) {
+                    val cx = (x0 + x1 + x2) / 3f; val cy = (y0 + y1 + y2) / 3f
+                    out += l(x0, y0, cx, cy); out += l(x1, y1, cx, cy); out += l(x2, y2, cx, cy)
+                }
+                star(0f, 0f, a, 0f, a / 2f, h)
+                star(a / 2f, h, a, 0f, 1.5f * a, h)
+                star(0f, 0f, a / 2f, h, -a / 2f, h)
+                star(-a / 2f, h, a / 2f, h, 0f, 2 * h)
+                star(a / 2f, h, 1.5f * a, h, a, 2 * h)
+                star(0f, 2 * h, a / 2f, h, a, 2 * h)
+                StitchTile(a, 2 * h, out)
+            }
+            Stitch.KIKKO -> {
+                // Honeycomb: flat-topped hexagons.
+                val s0 = 0.6f
+                val hh = s0 * sq3 / 2f
+                val out = ArrayList<FloatArray>()
+                fun hex(cx: Float, cy: Float) {
+                    val pts = (0..6).flatMap { k ->
+                        val ang = Math.toRadians(60.0 * k)
+                        listOf(cx + s0 * kotlin.math.cos(ang).toFloat(), cy + s0 * kotlin.math.sin(ang).toFloat())
+                    }
+                    out += pts.toFloatArray()
+                }
+                hex(0f, 0f); hex(1.5f * s0, hh)
+                StitchTile(3f * s0, 2f * hh, out)
+            }
+            Stitch.SHIPPO -> {
+                // Overlapping circles on a square grid.
+                val rad = 1f / kotlin.math.sqrt(2f)
+                val circle = (0..40).flatMap { k ->
+                    val ang = 2.0 * Math.PI * k / 40
+                    listOf(rad * kotlin.math.cos(ang).toFloat(), rad * kotlin.math.sin(ang).toFloat())
+                }.toFloatArray()
+                StitchTile(1f, 1f, listOf(circle))
+            }
+            Stitch.RUNNING -> StitchTile(1f, 1.4f, listOf(l(0f, 0f, 1f, 0f), l(0.5f, 0.7f, 1.5f, 0.7f)))
+        }
     }
 
     /** One repeat of the swatch's motif, cell by cell (a cell is a thread crossing, or a stitch). */
