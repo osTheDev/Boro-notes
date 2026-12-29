@@ -70,6 +70,7 @@ import com.boro.notes.studio.Weave
 import com.boro.notes.studio.PadStroke
 import com.boro.notes.studio.SketchPad
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.pow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -133,7 +134,10 @@ fun StoredImage(file: String?, modifier: Modifier, contentScale: ContentScale = 
 }
 
 /** Fills [path] with [fabric]: a soft solid colour with a fine twill grain (and woven stripes for hickory). */
-fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
+fun DrawScope.fillFabric(path: Path, fabric: Fabric, rawUnit: Float) {
+    // Texture tiles come in a few sizes only (steps of about a fifth), so pinching to zoom reuses
+    // cached tiles instead of making new bitmaps every frame.
+    val unit = tileUnit(rawUnit)
     val base = Color(fabric.base)
     drawPath(path, base)
     fabric.swatch?.let { s ->
@@ -141,7 +145,10 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
         val r = path.getBounds()
         val brush = swatchBrush(s, unit, r.left, r.top)
         if (brush != null) drawPath(path, brush)
+        // Boro patches sit on the cloth, the weave shows through everything, sashiko is stitched on top.
+        if (s.patches != com.boro.notes.studio.Patching.NONE) drawSwatchExtras(path, r, s, unit, 0)
         clipPath(path) { drawWeave(r, s.weave, base, unit) }
+        if (s.sashiko != com.boro.notes.studio.Stitch.NONE) drawSwatchExtras(path, r, s, unit, 1)
         return
     }
     clipPath(path) {
@@ -160,9 +167,18 @@ fun DrawScope.fillFabric(path: Path, fabric: Fabric, unit: Float) {
     }
 }
 
+/** [u] snapped to quarter steps on a doubling scale (…, 1, 1.19, 1.41, 1.68, 2, …). */
+internal fun tileUnit(u: Float): Float {
+    val q = kotlin.math.round(kotlin.math.log2(u.coerceIn(0.05f, 64f)) * 4f)
+    return 2f.pow(q / 4f)
+}
+
 /** A milled tile drawn as a bitmap, kept for the next frame (it only changes with the swatch or the cell size). */
-private val swatchTiles = object : LinkedHashMap<Triple<com.boro.notes.studio.Swatch, Int, Int>, android.graphics.Bitmap>(32, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<com.boro.notes.studio.Swatch, Int, Int>, android.graphics.Bitmap>?) = size > 48
+private val swatchTiles = TileCache<Triple<com.boro.notes.studio.Swatch, Int, Int>>(48)
+
+/** The motif repeats themselves (cells, before they're drawn at a size). */
+private val motifTiles = object : LinkedHashMap<com.boro.notes.studio.Swatch, com.boro.notes.studio.Tile>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<com.boro.notes.studio.Swatch, com.boro.notes.studio.Tile>?) = size > 48
 }
 
 /** Cell size in px for a swatch at [unit]: a thread crossing, or a knit stitch (wider than tall). */
@@ -174,114 +190,183 @@ internal fun swatchCell(s: com.boro.notes.studio.Swatch, unit: Float): Pair<Int,
 }
 
 /** The swatch as a repeating shader brush starting at ([x], [y]), or null if it can't be made. */
-internal fun swatchBrush(s: com.boro.notes.studio.Swatch, unit: Float, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush? = runCatching {
-    val (cw, ch) = swatchCell(s, unit)
-    val key = Triple(s.copy(name = "", id = ""), cw, ch)
-    val bmp = synchronized(swatchTiles) {
-        swatchTiles.getOrPut(key) {
-            val t = com.boro.notes.studio.Loom.tile(s)
-            val w = t.w * cw
-            val h = t.h * ch
-            val px = IntArray(w * h) { i -> t[(i % w) / cw, (i / w) / ch] }
-            android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        }
-    }
-    val shader = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
-    shader.setLocalMatrix(android.graphics.Matrix().apply { setTranslate(x, y) })
-    androidx.compose.ui.graphics.ShaderBrush(shader)
-}.getOrNull()
+internal fun swatchBrush(s: com.boro.notes.studio.Swatch, unit: Float, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush? {
+    val motifKey = s.copy(name = "", id = "", sashiko = com.boro.notes.studio.Stitch.NONE, thread = null, patches = com.boro.notes.studio.Patching.NONE, stitchSize = 1f)
+    val t0 = synchronized(motifTiles) { motifTiles.getOrPut(motifKey) { com.boro.notes.studio.Loom.tile(s) } }
+    var (cw, ch) = swatchCell(s, unit)
+    // Keep a repeat under about 2 MP (a big plaid zoomed right in would otherwise be huge).
+    while (t0.w * cw * t0.h * ch > 2_000_000 && (cw > 1 || ch > 1)) { cw = (cw * 3 / 4).coerceAtLeast(1); ch = (ch * 3 / 4).coerceAtLeast(1) }
+    // Only the motif and colours shape this tile (not the name, sashiko or patches).
+    val key = Triple(motifKey, cw, ch)
+    val bmp = swatchTiles.get(key) {
+        val t = t0
+        val w = t.w * cw
+        val h = t.h * ch
+        val px = IntArray(w * h) { i -> t[(i % w) / cw, (i / w) / ch] }
+        android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    } ?: return null
+    return tileBrush(bmp, x, y)
+}
 
 /**
- * The texture over a fill, as a couple of light and dark paths drawn once each (rather than
- * hundreds of separate lines), so it reads as cloth rather than paint.
+ * The texture over a fill. Each weave is one small repeat drawn once into a bitmap (light and dark
+ * threads) and tiled as a shader, so a big filled piece costs one draw instead of thousands of
+ * lines a frame.
  */
 private fun DrawScope.drawWeave(r: androidx.compose.ui.geometry.Rect, weave: Weave, base: Color, unit: Float) {
-    val dim = base.luminanceApprox() < 0.4f
-    val light = Color.White.copy(alpha = if (dim) 0.07f else 0.16f)
-    val dark = Color.Black.copy(alpha = if (dim) 0.12f else 0.07f)
-    val lights = Path()
-    val darks = Path()
-    var lw = 0.8f * unit
-    var dw = 0.6f * unit
-    fun hLines(p: Path, step: Float, from: Float) { var y = r.top + from; while (y < r.bottom) { p.moveTo(r.left, y); p.lineTo(r.right, y); y += step } }
-    fun vLines(p: Path, step: Float, from: Float) { var x = r.left + from; while (x < r.right) { p.moveTo(x, r.top); p.lineTo(x, r.bottom); x += step } }
-    when (weave) {
-        Weave.TWILL -> {
-            val step = 3f * unit
-            val h = r.height
-            var d = r.left - h
-            while (d < r.right) {
-                lights.moveTo(d, r.bottom); lights.lineTo(d + h, r.top)
-                darks.moveTo(d + step / 2, r.bottom); darks.lineTo(d + step / 2 + h, r.top)
-                d += step
-            }
-        }
-        Weave.PLAIN, Weave.CANVAS -> {
-            val step = (if (weave == Weave.CANVAS) 3.6f else 2.4f) * unit
-            if (weave == Weave.CANVAS) { lw = 1.2f * unit; dw = 0.9f * unit }
-            hLines(lights, step, 0f); vLines(lights, step, step / 2)
-            hLines(darks, step, step / 2); vLines(darks, step, 0f)
-        }
-        Weave.KNIT -> {
-            // Columns of little Vs: each row a zigzag, light on top, dark just under.
-            val col = 3f * unit
-            val row = 2.6f * unit
-            var y = r.top - row
-            while (y < r.bottom + row) {
-                var x = r.left - col
-                lights.moveTo(x, y); darks.moveTo(x, y + row * 0.45f)
-                while (x < r.right + col) {
-                    lights.lineTo(x + col / 2, y + row); lights.lineTo(x + col, y)
-                    darks.lineTo(x + col / 2, y + row * 1.45f); darks.lineTo(x + col, y + row * 0.45f)
-                    x += col
-                }
-                y += row
-            }
-        }
-        Weave.RIB -> {
-            val step = 2.6f * unit
-            lw = 1.2f * unit; dw = 0.9f * unit
-            vLines(lights, step, 0f); vLines(darks, step, step / 2)
-        }
-        Weave.CORDUROY -> {
-            // Wide soft wales with a dark groove between.
-            val step = 4f * unit
-            lw = 2.2f * unit; dw = 0.8f * unit
-            vLines(lights, step, step * 0.4f); vLines(darks, step, 0f)
-        }
-        Weave.HERRINGBONE -> {
-            val col = 6f * unit
-            val step = 2.4f * unit
-            var x = r.left
-            var up = true
-            while (x < r.right) {
-                var y = r.top - col
-                while (y < r.bottom + col) {
-                    if (up) { lights.moveTo(x, y + col); lights.lineTo(x + col, y) } else { lights.moveTo(x, y); lights.lineTo(x + col, y + col) }
-                    y += step
-                }
-                darks.moveTo(x, r.top); darks.lineTo(x, r.bottom)
-                x += col
-                up = !up
-            }
-        }
-        Weave.RIPSTOP -> {
-            val fine = 2.2f * unit
-            hLines(lights, fine, 0f); vLines(lights, fine, fine / 2)
-            val grid = 13f * unit
-            dw = 1.1f * unit
-            hLines(darks, grid, grid / 2); vLines(darks, grid, grid / 2)
-        }
-        Weave.WAFFLE -> {
-            val cell = 5f * unit
-            lw = 1.4f * unit; dw = 0.8f * unit
-            hLines(lights, cell, 0f); vLines(lights, cell, 0f)
-            hLines(darks, cell, cell * 0.2f); vLines(darks, cell, cell * 0.2f)
-        }
-        Weave.SMOOTH -> return
+    if (weave == Weave.SMOOTH) return
+    val bmp = weaveTile(weave, base.luminanceApprox() < 0.4f, unit) ?: return
+    drawRect(tileBrush(bmp, r.left, r.top), topLeft = r.topLeft, size = r.size)
+}
+
+/** A repeating shader of [bmp], starting at ([x], [y]) so the pattern moves with the shape. */
+private fun tileBrush(bmp: android.graphics.Bitmap, x: Float, y: Float): androidx.compose.ui.graphics.ShaderBrush {
+    val shader = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    shader.setLocalMatrix(android.graphics.Matrix().apply { setTranslate(x, y) })
+    return androidx.compose.ui.graphics.ShaderBrush(shader)
+}
+
+/** Small LRU caches of drawn tiles, keyed by what they depend on. */
+private class TileCache<K>(private val max: Int) {
+    private val map = object : LinkedHashMap<K, android.graphics.Bitmap?>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, android.graphics.Bitmap?>?) = size > max
     }
-    drawPath(lights, light, style = androidx.compose.ui.graphics.drawscope.Stroke(lw))
-    drawPath(darks, dark, style = androidx.compose.ui.graphics.drawscope.Stroke(dw))
+    fun get(key: K, make: () -> android.graphics.Bitmap?): android.graphics.Bitmap? = synchronized(map) {
+        if (map.containsKey(key)) map[key] else runCatching(make).getOrNull().also { map[key] = it }
+    }
+}
+
+private val weaveTiles = TileCache<Triple<Weave, Boolean, Int>>(64)
+
+/** Draws [draw] into a [w] x [h] tile, again shifted a tile each way so lines wrap across the edges. */
+private fun wrappedTile(w: Int, h: Int, draw: (android.graphics.Canvas) -> Unit): android.graphics.Bitmap {
+    val bmp = android.graphics.Bitmap.createBitmap(w.coerceIn(1, 1024), h.coerceIn(1, 1024), android.graphics.Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    for (dx in -1..1) for (dy in -1..1) {
+        c.save(); c.translate(dx * w.toFloat(), dy * h.toFloat()); draw(c); c.restore()
+    }
+    return bmp
+}
+
+private fun strokePaint(argb: Int, width: Float) = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    style = android.graphics.Paint.Style.STROKE; color = argb; strokeWidth = width
+}
+
+/** One repeat of a weave's threads at [unit] (quantised so a repeat is whole pixels). */
+private fun weaveTile(weave: Weave, dim: Boolean, unit: Float): android.graphics.Bitmap? {
+    val uq = (unit * 4f).toInt().coerceAtLeast(1)
+    return weaveTiles.get(Triple(weave, dim, uq)) {
+        val u = uq / 4f
+        fun px(f: Float) = (f * u).toInt().coerceAtLeast(2)
+        val light = android.graphics.Color.argb(if (dim) 18 else 41, 255, 255, 255)
+        val dark = android.graphics.Color.argb(if (dim) 31 else 18, 0, 0, 0)
+        var lw = 0.8f * u
+        var dw = 0.6f * u
+        val lp = android.graphics.Path()
+        val dp = android.graphics.Path()
+        fun line(p: android.graphics.Path, x0: Float, y0: Float, x1: Float, y1: Float) { p.moveTo(x0, y0); p.lineTo(x1, y1) }
+        val (w, h) = when (weave) {
+            Weave.TWILL -> { val s = px(3f).toFloat(); line(lp, 0f, s, s, 0f); line(dp, s / 2, s, s * 1.5f, 0f); s to s }
+            Weave.PLAIN, Weave.CANVAS -> {
+                val s = px(if (weave == Weave.CANVAS) 3.6f else 2.4f).toFloat()
+                if (weave == Weave.CANVAS) { lw = 1.2f * u; dw = 0.9f * u }
+                line(lp, 0f, 0f, s, 0f); line(lp, s / 2, 0f, s / 2, s)
+                line(dp, 0f, s / 2, s, s / 2); line(dp, 0f, 0f, 0f, s)
+                s to s
+            }
+            Weave.KNIT -> {
+                // A row of little Vs: light on top, dark just under.
+                val col = px(3f).toFloat(); val row = px(2.6f).toFloat()
+                lp.moveTo(0f, 0f); lp.lineTo(col / 2, row); lp.lineTo(col, 0f)
+                dp.moveTo(0f, row * 0.45f); dp.lineTo(col / 2, row * 1.45f); dp.lineTo(col, row * 0.45f)
+                col to row
+            }
+            Weave.RIB -> { val s = px(2.6f).toFloat(); lw = 1.2f * u; dw = 0.9f * u; line(lp, 0f, 0f, 0f, s); line(dp, s / 2, 0f, s / 2, s); s to s }
+            Weave.CORDUROY -> { val s = px(4f).toFloat(); lw = 2.2f * u; dw = 0.8f * u; line(lp, s * 0.4f, 0f, s * 0.4f, s); line(dp, 0f, 0f, 0f, s); s to s }
+            Weave.HERRINGBONE -> {
+                val col = px(6f).toFloat()
+                val n = (col / (2.4f * u)).toInt().coerceAtLeast(2)
+                for (k in -n..n) {
+                    val y = k * col / n
+                    line(lp, 0f, y + col, col, y)
+                    line(lp, col, y, 2 * col, y + col)
+                }
+                line(dp, 0f, 0f, 0f, col); line(dp, col, 0f, col, col)
+                2 * col to col
+            }
+            Weave.RIPSTOP -> {
+                val fine = px(2.2f).toFloat(); val grid = fine * 6
+                for (k in 0 until 6) { line(lp, 0f, k * fine, grid, k * fine); line(lp, k * fine + fine / 2, 0f, k * fine + fine / 2, grid) }
+                dw = 1.1f * u
+                line(dp, 0f, grid / 2, grid, grid / 2); line(dp, grid / 2, 0f, grid / 2, grid)
+                grid to grid
+            }
+            Weave.WAFFLE -> {
+                val cell = px(5f).toFloat(); lw = 1.4f * u; dw = 0.8f * u
+                line(lp, 0f, 0f, cell, 0f); line(lp, 0f, 0f, 0f, cell)
+                line(dp, 0f, cell * 0.2f, cell, cell * 0.2f); line(dp, cell * 0.2f, 0f, cell * 0.2f, cell)
+                cell to cell
+            }
+            Weave.SMOOTH -> return@get null
+        }
+        val lpaint = strokePaint(light, lw); val dpaint = strokePaint(dark, dw)
+        wrappedTile(w.toInt(), h.toInt()) { c -> c.drawPath(lp, lpaint); c.drawPath(dp, dpaint) }
+    }
+}
+
+private val patchTiles = TileCache<Pair<com.boro.notes.studio.Swatch, Int>>(24)
+private val stitchTiles = TileCache<Triple<com.boro.notes.studio.Swatch, Int, Int>>(24)
+
+/** The swatch's boro patches, one patch repeat as a tile: offcuts with a running stitch round them. */
+private fun patchTile(s: com.boro.notes.studio.Swatch, unit: Float): android.graphics.Bitmap? {
+    val size = (70f * unit * s.scale.coerceIn(0.5f, 3f)).toInt().coerceIn(24, 1024)
+    return patchTiles.get(s.copy(name = "", id = "", sashiko = com.boro.notes.studio.Stitch.NONE) to size) {
+        val list = com.boro.notes.studio.Loom.patches(s)
+        if (list.isEmpty()) return@get null
+        val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(40, 0, 0, 0) }
+        val sew = strokePaint(s.threadColour.toInt(), 0.9f * unit).apply {
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(2.4f * unit, 1.6f * unit), 0f)
+        }
+        wrappedTile(size, size) { c ->
+            list.forEach { p ->
+                val l = p.x * size; val t = p.y * size
+                val rect = android.graphics.RectF(l, t, l + p.w * size, t + p.h * size)
+                c.drawRect(android.graphics.RectF(rect.left + unit, rect.top + 1.5f * unit, rect.right + unit, rect.bottom + 1.5f * unit), shadow)
+                fill.color = (p.colour or 0xFF000000).toInt()
+                c.drawRect(rect, fill)
+                val inset = 2.2f * unit
+                c.drawRect(android.graphics.RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset), sew)
+            }
+        }
+    }
+}
+
+/** The swatch's sashiko, one repeat as a tile of dashed running stitch. */
+private fun stitchTile(s: com.boro.notes.studio.Swatch, unit: Float): android.graphics.Bitmap? {
+    val tile = com.boro.notes.studio.Loom.stitches(s.sashiko, s.seed) ?: return null
+    val g = (9f * unit * s.stitchSize.coerceIn(0.5f, 3f)).coerceAtLeast(6f)
+    val gq = (g * 2f).toInt()
+    return stitchTiles.get(Triple(s.copy(name = "", id = "", patches = com.boro.notes.studio.Patching.NONE), gq, (unit * 4).toInt())) {
+        val gg = gq / 2f
+        val paint = strokePaint(s.threadColour.toInt(), (0.85f * unit).coerceAtLeast(1f)).apply {
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(gg * 0.16f, gg * 0.09f), gg * 0.04f)
+        }
+        val path = android.graphics.Path()
+        tile.lines.forEach { pl ->
+            path.moveTo(pl[0] * gg, pl[1] * gg)
+            var i = 2
+            while (i + 1 < pl.size) { path.lineTo(pl[i] * gg, pl[i + 1] * gg); i += 2 }
+        }
+        wrappedTile((tile.w * gg).toInt().coerceAtLeast(2), (tile.h * gg).toInt().coerceAtLeast(2)) { c -> c.drawPath(path, paint) }
+    }
+}
+
+/** Sashiko and boro patches over a milled fill, in the shape [path] (bounds [r]). */
+private fun DrawScope.drawSwatchExtras(path: Path, r: androidx.compose.ui.geometry.Rect, s: com.boro.notes.studio.Swatch, unit: Float, layer: Int) {
+    val bmp = (if (layer == 0) patchTile(s, unit) else stitchTile(s, unit)) ?: return
+    drawPath(path, tileBrush(bmp, r.left, r.top))
 }
 
 /**

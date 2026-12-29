@@ -5,9 +5,13 @@ import kotlin.math.min
 /** The TV is a 4:3 CRT, so every slideshow photo is cropped to 4:3. */
 const val TV_ASPECT = 4f / 3f
 
-/** Largest size sent to the Pi (it makes its own thumb/big copies). */
-const val TV_MAX_W = 1600
-const val TV_MAX_H = 1200
+/** What the Pi wants for a new photo (endpoint sheet, POST /photos/add). */
+const val TV_PIC_W = 1280
+const val TV_PIC_H = 960
+const val TV_THUMB_W = 320
+const val TV_THUMB_H = 240
+/** The uncropped original is shrunk to this on its long side. */
+const val TV_ORIG_MAX = 1600
 
 /** A part of an image, in its pixels. */
 data class CropRect(val left: Int, val top: Int, val width: Int, val height: Int)
@@ -38,6 +42,9 @@ data class Crop4x3(val cx: Float = 0.5f, val cy: Float = 0.5f, val zoom: Float =
         return copy(cx = cx - dx * pxPerView / imgW, cy = cy - dy * pxPerView / imgH, zoom = z).clamped(imgW, imgH)
     }
 
+    /** As the Pi stores it, so a recrop can start where this one ended. */
+    fun toTv() = TvCrop(rot = 0, z = zoom, cx = cx, cy = cy)
+
     /** Pulls the centre back so the frame stays on the photo. */
     fun clamped(imgW: Int, imgH: Int): Crop4x3 {
         val r = rect(imgW, imgH)
@@ -47,16 +54,20 @@ data class Crop4x3(val cx: Float = 0.5f, val cy: Float = 0.5f, val zoom: Float =
     companion object {
         const val MAX_ZOOM = 6f
 
+        fun from(c: TvCrop?) = if (c == null) Crop4x3() else Crop4x3(c.cx, c.cy, c.z.coerceIn(1f, MAX_ZOOM))
+
         fun frameSize(imgW: Int, imgH: Int, zoom: Float): Pair<Int, Int> {
             val baseW = min(imgW.toFloat(), imgH * TV_ASPECT)
             val w = (baseW / zoom.coerceAtLeast(1f)).coerceAtLeast(4f)
             return w.toInt() to (w / TV_ASPECT).toInt()
         }
 
-        /** Output size for a crop: never upscaled, never past [TV_MAX_W] × [TV_MAX_H]. */
-        fun outputSize(r: CropRect): Pair<Int, Int> {
-            val w = min(r.width, TV_MAX_W)
-            return w to (w / TV_ASPECT).toInt()
+        /** The original's upload size: [TV_ORIG_MAX] on the long side, never blown up. */
+        fun origSize(w: Int, h: Int): Pair<Int, Int> {
+            val long = maxOf(w, h)
+            if (long <= TV_ORIG_MAX) return w to h
+            val k = TV_ORIG_MAX.toFloat() / long
+            return (w * k).toInt().coerceAtLeast(1) to (h * k).toInt().coerceAtLeast(1)
         }
     }
 }

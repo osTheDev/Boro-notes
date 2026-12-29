@@ -674,6 +674,8 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                             val delta = change.position - change.previousPosition
                             dx += delta.x
                             dy += delta.y
+                            // A photo being dragged around the page isn't a page turn.
+                            if (editors.values.any { it.drag != null }) continue
                             if (!turning && abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) turning = true
                             if (turning) change.consume()
                         }

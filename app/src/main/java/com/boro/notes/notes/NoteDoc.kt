@@ -129,16 +129,98 @@ data class NoteDoc(val blocks: List<Block>, val paper: Paper = Paper()) {
         return copy(blocks = left.ifEmpty { listOf(TextBlock(newId())) }).normalized()
     }
 
-    fun move(id: String, by: Int): NoteDoc {
-        val i = indexOf(id)
-        val j = i + by
-        if (i < 0 || j !in blocks.indices) return this
-        val list = blocks.toMutableList()
-        val b = list.removeAt(i)
-        list.add(j, b)
-        return copy(blocks = list).normalized()
+    /**
+     * The places inside [b] another block can go, as how many of its lines stay above: 0 is over the
+     * whole text, the line count is under it. Never right under a blank line: the blank stays below
+     * the block instead, because a blank at the end of a text isn't kept when the note is saved.
+     */
+    fun cuts(b: TextBlock): List<Int> {
+        val lines = b.lines()
+        return (0..maxOf(1, lines.size)).filter { it == 0 || it >= lines.size || !lines[it - 1].blank }
     }
+
+    /**
+     * Moves a block to [spot], opening up the text there if it's in the middle of one. The text it
+     * leaves behind closes up again. Text blocks need their HTML up to date (`DocEditor.snapshot`).
+     */
+    fun moveTo(id: String, spot: Spot): NoteDoc {
+        val block = blocks.firstOrNull { it.id == id } ?: return this
+        if (spot.blockId == id || indexOf(spot.blockId) < 0) return this
+        val list: List<Block?> = blocks.flatMap { b ->
+            when (b.id) {
+                id -> listOf(null)
+                spot.blockId -> b.with(block, spot.line)
+                else -> listOf(b)
+            }
+        }
+        val gap = list.indexOf(null)
+        val above = list.getOrNull(gap - 1)
+        val below = list.getOrNull(gap + 1)
+        val moved = if (above is TextBlock && below is TextBlock && above.kind == below.kind) {
+            list.take(gap - 1) + above.joinedWith(below) + list.drop(gap + 2)
+        } else {
+            list
+        }.filterNotNull()
+        return if (moved.map { it.id } == blocks.map { it.id }) this else copy(blocks = moved).normalized()
+    }
+
+    /** Moves a block up or down by one step: past one line of text, or past one whole other block. */
+    fun step(id: String, down: Boolean): NoteDoc {
+        val i = indexOf(id)
+        if (i < 0) return this
+        val next = blocks.getOrNull(if (down) i + 1 else i - 1) ?: return this
+        if (next !is TextBlock || blocks[i] is TextBlock) return moveTo(id, Spot(next.id, if (down) 1 else 0))
+        val lines = next.lines()
+        // Only the empty line kept at the end of the note is below: already at the bottom.
+        if (down && i + 1 == blocks.lastIndex && lines.all { it.blank }) return this
+        val cut = if (down) cuts(next).first { it > 0 } else cuts(next).last { it == 0 || it < lines.size }
+        return moveTo(id, Spot(next.id, cut))
+    }
+
+    /**
+     * Inserts [block] under line [line] (from 0) of the text [textId], where the cursor is. On an
+     * empty line it takes that line's place under the last words, leaving the empty line below it.
+     */
+    fun insertInText(textId: String, line: Int, block: Block): NoteDoc {
+        val text = blocks.firstOrNull { it.id == textId } as? TextBlock ?: return insertAfter(textId, block)
+        val lines = text.lines()
+        val cut = lines.take(line + 1).indexOfLast { !it.blank } + 1
+        if (cut == 0) return insertAfter(textId, block)
+        return copy(blocks = blocks.flatMap { if (it.id == textId) it.with(block, cut) else listOf(it) }).normalized()
+    }
+
+    private fun TextBlock.lines(): List<HtmlLine> =
+        if (text != null) text.lines().map { if (it.isEmpty()) HtmlLine("<br>") else HtmlLine("<p>${escape(it)}</p>") } else HtmlLines.split(html)
+
+    /** This block with [block] put in after [line] of its lines (any other block: before it at 0, else after). */
+    private fun Block.with(block: Block, line: Int): List<Block> {
+        val lines = (this as? TextBlock)?.lines().orEmpty()
+        return when {
+            line <= 0 -> listOf(block, this)
+            this !is TextBlock || line >= lines.size -> listOf(this, block)
+            else -> listOf(piece(lines.take(line)), block, piece(lines.drop(line)))
+        }
+    }
+
+    /** A new id, because the editor keeps the live text of each block by its id. */
+    private fun TextBlock.piece(lines: List<HtmlLine>) =
+        TextBlock(newId(), if (lines.size == 1 && lines[0].blank) "" else HtmlLines.join(lines), kind)
+
+    private fun TextBlock.joinedWith(below: TextBlock): TextBlock {
+        val a = lines()
+        val b = below.lines()
+        return when {
+            b.isEmpty() || (b.size == 1 && b[0].blank) -> this
+            a.isEmpty() -> below
+            else -> piece(a + b)
+        }
+    }
+
+    private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
+
+/** A place in the note: next to block [blockId], or inside its text with [line] lines above. */
+data class Spot(val blockId: String, val line: Int)
 
 @Serializable
 sealed interface Block {

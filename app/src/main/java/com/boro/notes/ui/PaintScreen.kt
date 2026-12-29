@@ -76,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -212,14 +213,16 @@ fun PaintScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>)
                         ToolButton(Icons.Filled.Tv, "Send to TV", "paint-send-tv") { sendingToTv = true }
                     }
                     if (sendingToTv) {
-                        SendToTvDialog(draft.idea.title, onSend = { caption, show ->
+                        LaunchedEffect(Unit) { sendToTv.refreshPhotos() }
+                        val tvAlbums = sendToTv.photos.collectAsStateWithLifecycle().value.albums.filterNot { it.prep }.map { it.name }
+                        SendToTvDialog(draft.idea.title, tvAlbums, onSend = { caption, album, show ->
                             c.finishPending()
                             val r = c.raster
                             val px = r.px.copyOf()
                             val (w, h, bg) = Triple(r.w, r.h, c.bg)
                             scope.launch {
-                                val jpeg = withContext(Dispatchers.Default) { paintingForTv(px, w, h, bg) }
-                                sendToTv(jpeg, caption, show)
+                                val upload = withContext(Dispatchers.Default) { paintingForTv(px, w, h, bg) }
+                                sendToTv.addPhoto(upload, caption, album, show)
                             }
                         }, onDismiss = { sendingToTv = false })
                     }

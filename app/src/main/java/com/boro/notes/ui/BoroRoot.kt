@@ -195,9 +195,8 @@ fun BoroRoot(
         val wide = maxWidth >= TWO_PANE_MIN_WIDTH
         // Every screen ends at the top of the keyboard, so whatever is being typed in can sit just
         // above it (see liftAboveKeyboard).
-        val sendToTv = remember(tvVm) { { jpeg: ByteArray, caption: String, show: Boolean -> tvVm.addPhoto(jpeg, caption, "", show) } }
         val content = @Composable { modifier: Modifier ->
-            androidx.compose.runtime.CompositionLocalProvider(LocalSendToTv provides sendToTv) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSendToTv provides tvVm) {
             Box(modifier.imePadding()) {
                 when (section) {
                     Section.HOME -> {

@@ -101,6 +101,8 @@ data class MillState(
     val base: com.boro.notes.studio.Base? = null,
     /** Only this colour harmony (null = any). */
     val harmony: com.boro.notes.studio.Harmony? = null,
+    /** Shuffles may add (or take off) sashiko and boro patches. */
+    val extras: Boolean = false,
 )
 
 class InMemoryProfileStore(var saved: String? = null) : ProfileStore {
@@ -169,7 +171,7 @@ class DesignsViewModel(
 
     /** A new roll, keeping what's locked; the old one goes into the history. */
     fun shuffle() = updateMill { m ->
-        val next = com.boro.notes.studio.Loom.roll(random, m.current, m.locks, m.base, m.harmony)
+        val next = com.boro.notes.studio.Loom.roll(random, m.current, m.locks, m.base, m.harmony, m.extras)
         m.copy(current = next, history = (listOf(m.current) + m.history).take(MILL_HISTORY))
     }
 
@@ -186,6 +188,7 @@ class DesignsViewModel(
         m.copy(base = base, current = cur.copy(weave = weave))
     }
     fun setMillHarmony(h: com.boro.notes.studio.Harmony?) = updateMill { it.copy(harmony = h) }
+    fun setMillExtras(on: Boolean) = updateMill { it.copy(extras = on) }
 
     /** Changes the roll in place (texture, motif, scale, one colour...). */
     fun editRoll(change: (com.boro.notes.studio.Swatch) -> com.boro.notes.studio.Swatch) = updateMill { it.copy(current = change(it.current)) }
@@ -228,7 +231,7 @@ class DesignsViewModel(
     /** A random fabric for the Fill tool, straight from the mill's settings (not kept until you use it). */
     fun rollFill(): com.boro.notes.studio.Swatch {
         val m = _mill.value ?: lastMill
-        return com.boro.notes.studio.Loom.roll(random, null, com.boro.notes.studio.Locks(), m?.base, m?.harmony)
+        return com.boro.notes.studio.Loom.roll(random, null, com.boro.notes.studio.Locks(), m?.base, m?.harmony, m?.extras ?: false)
     }
 
     private val _profiles = MutableStateFlow(Profiles.decode(profileStore.load()))

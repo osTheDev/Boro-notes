@@ -132,7 +132,7 @@ internal fun loadImage(context: Context, name: String): ImageBitmap? = runCatchi
     BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }.getOrNull()
 
-/** A photo with a caption. Tap it to select (resize, move, delete from the tools row). */
+/** A photo with a caption. Tap it to select (resize, move, delete from the tools row); hold and drag to move it. */
 @Composable
 internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
     val context = LocalContext.current
@@ -146,7 +146,8 @@ internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
                 .fillMaxWidth(block.width.coerceIn(0.3f, 1f))
                 .clip(RoundedCornerShape(12.dp))
                 .border(if (selected) 3.dp else 0.dp, if (selected) cs.primary else Color.Transparent, RoundedCornerShape(12.dp))
-                .clickable(enabled = !editor.readOnly) { editor.focused = block.id },
+                .clickable(enabled = !editor.readOnly) { editor.focused = block.id }
+                .dragToMove(editor, block.id) { bitmap },
         ) {
             val b = bitmap
             if (b != null) {
@@ -187,7 +188,7 @@ private fun Caption(editor: DocEditor, id: String, value: String, onChange: (Str
 
 /**
  * A placed drawing. It's locked so scrolling over it never draws: tap to select it, then
- * Edit drawing (or tap it again) opens the paint overlay.
+ * Edit drawing (or tap it again) opens the paint overlay. Hold and drag moves it.
  */
 @Composable
 internal fun DrawingBlockView(editor: DocEditor, block: DrawingBlock) {
@@ -209,6 +210,7 @@ internal fun DrawingBlockView(editor: DocEditor, block: DrawingBlock) {
                 .clickable(enabled = !editor.readOnly) {
                     if (selected) { editor.eraser = false; editor.sketching = editor.latest(block) } else editor.focused = block.id
                 }
+                .dragToMove(editor, block.id)
                 .testTag(TAG_NOTE_DRAWING),
         )
         Caption(editor, block.id, block.caption) { editor.update(editor.doc.replace(editor.latest(block).copy(caption = it))) }

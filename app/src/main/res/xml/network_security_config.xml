@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Plain http is allowed only to the Fish Network Pi on home Wi-Fi (FISH_BASE in tv/FishApi.kt).
-  Everything else stays https-only.
+  Everything else stays https-only. List each host once, in lower case: Android lowercases them
+  and refuses (crashes on) a duplicate, so "Fish-Network.local" and "fish-network.local" can't both be here.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">Fish-Network.local</domain>
         <domain includeSubdomains="false">fish-network.local</domain>
     </domain-config>
 </network-security-config>
