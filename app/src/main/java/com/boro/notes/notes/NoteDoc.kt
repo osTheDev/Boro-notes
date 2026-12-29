@@ -114,6 +114,17 @@ data class NoteDoc(val blocks: List<Block>, val paper: Paper = Paper()) {
     fun normalized(): NoteDoc =
         if (blocks.lastOrNull() is TextBlock) this else copy(blocks = blocks + TextBlock(newId()))
 
+    /** The blocks as they lie on the page: small photos that follow each other sit side by side, in twos. */
+    fun rows(): List<List<Block>> {
+        val rows = mutableListOf<List<Block>>()
+        for (b in blocks) {
+            val left = rows.lastOrNull()?.singleOrNull()
+            if (b is ImageBlock && b.small && left is ImageBlock && left.small) rows[rows.lastIndex] = listOf(left, b)
+            else rows += listOf(b)
+        }
+        return rows
+    }
+
     fun indexOf(id: String) = blocks.indexOfFirst { it.id == id }
 
     /** Inserts [block] after the block [afterId] (or at the end), keeping the doc normalized. */
@@ -185,7 +196,12 @@ data class NoteDoc(val blocks: List<Block>, val paper: Paper = Paper()) {
         val text = blocks.firstOrNull { it.id == textId } as? TextBlock ?: return insertAfter(textId, block)
         val lines = text.lines()
         val cut = lines.take(line + 1).indexOfLast { !it.blank } + 1
-        if (cut == 0) return insertAfter(textId, block)
+        if (cut == 0) {
+            // An empty text right under a photo, table...: the new block goes straight under that one.
+            val i = indexOf(textId)
+            val under = lines.all { it.blank } && i > 0 && blocks[i - 1].let { it !is TextBlock && it !is CheckBlock }
+            return insertAfter(if (under) blocks[i - 1].id else textId, block)
+        }
         return copy(blocks = blocks.flatMap { if (it.id == textId) it.with(block, cut) else listOf(it) }).normalized()
     }
 
@@ -277,7 +293,14 @@ data class DividerBlock(override val id: String) : Block
 /** A photo stored in the app's files ([file] is its name in the images folder). [width] is the share of the page width. */
 @Serializable
 @SerialName("image")
-data class ImageBlock(override val id: String, val file: String, val caption: String = "", val width: Float = 1f) : Block
+data class ImageBlock(override val id: String, val file: String, val caption: String = "", val width: Float = 1f) : Block {
+    /** Small enough that two fit next to each other. */
+    val small get() = width <= SMALL
+
+    companion object {
+        const val SMALL = 0.4f
+    }
+}
 
 /** A finger drawing. [height] is in dp; stroke x positions are fractions of the width so it scales across screens. */
 @Serializable

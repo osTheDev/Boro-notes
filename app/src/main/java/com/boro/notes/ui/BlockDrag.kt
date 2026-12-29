@@ -29,6 +29,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.boro.notes.notes.ImageBlock
 import com.boro.notes.notes.NoteDoc
 import com.boro.notes.notes.Spot
 import com.boro.notes.notes.TextBlock
@@ -36,8 +37,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Where a dragged block would land, and how far down the page (px) to draw the line that shows it. */
-internal data class Drop(val spot: Spot, val y: Float)
+/**
+ * Where a dragged block would land, and where on the page (px) to draw the line that shows it:
+ * across at [y], or for a place beside a small photo, down at [x] from [y] to [bottom].
+ */
+internal data class Drop(val spot: Spot, val y: Float, val x: Float? = null, val bottom: Float = y)
 
 /** A photo or drawing being dragged by a held finger. [doc] is the note as it was picked up. */
 internal class BlockDrag(val id: String, val doc: NoteDoc, val ghost: ImageBitmap?) {
@@ -60,11 +64,26 @@ internal class PageMap {
     /** Every gap a block can be dropped in, top to bottom. */
     fun drops(editor: DocEditor, drag: BlockDrag): List<Drop> {
         val page = page?.takeIf { it.isAttached } ?: return emptyList()
+        val small = (drag.doc.blocks.firstOrNull { it.id == drag.id } as? ImageBlock)?.small == true
+        val pairs = drag.doc.rows().filter { it.size > 1 }
         return drag.doc.blocks.filter { it.id != drag.id }.flatMap { b ->
             val box = blocks[b.id]?.takeIf { it.isAttached } ?: return@flatMap emptyList()
             val top = page.localPositionOf(box, Offset.Zero).y
             val bottom = top + box.size.height
-            if (b !is TextBlock) return@flatMap listOf(Drop(Spot(b.id, 0), top), Drop(Spot(b.id, 1), bottom))
+            if (b !is TextBlock) {
+                val pair = pairs.firstOrNull { b in it }
+                // Not between the two photos of a pair: a line across can't show that.
+                val gaps = listOfNotNull(
+                    Drop(Spot(b.id, 0), top).takeIf { pair?.last() != b },
+                    Drop(Spot(b.id, 1), bottom).takeIf { pair?.first() != b },
+                )
+                if (!small || b !is ImageBlock || !b.small) return@flatMap gaps
+                val left = page.localPositionOf(box, Offset.Zero).x
+                val inset = if (pair != null) 0f else box.size.width * (1 - b.width) / 2
+                return@flatMap gaps +
+                    Drop(Spot(b.id, 0), top, left + inset, bottom) +
+                    Drop(Spot(b.id, 1), top, left + box.size.width - inset, bottom)
+            }
             val cuts = drag.doc.cuts(b)
             val text = texts[b.id]?.takeIf { it.isAttached }
             val layout = layouts[b.id]
@@ -122,8 +141,10 @@ internal fun Modifier.showDrag(editor: DocEditor, color: Color): Modifier = draw
     val drag = editor.drag ?: return@drawWithContent
     drag.drop?.let { d ->
         val x = 10.dp.toPx()
-        drawLine(color, Offset(x, d.y), Offset(size.width - x, d.y), 4.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(color, 6.dp.toPx(), Offset(x, d.y))
+        val from = Offset(d.x ?: x, d.y)
+        val to = if (d.x != null) Offset(d.x, d.bottom) else Offset(size.width - x, d.y)
+        drawLine(color, from, to, 4.dp.toPx(), cap = StrokeCap.Round)
+        drawCircle(color, 6.dp.toPx(), from)
     }
     val w = 110.dp.toPx()
     val h = drag.ghost?.let { w * it.height / it.width } ?: (w * 0.7f)

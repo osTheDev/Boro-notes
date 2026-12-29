@@ -50,6 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -225,7 +226,9 @@ internal class DocEditor(initial: NoteDoc) {
         val page = map.page?.takeIf { it.isAttached } ?: return
         d.finger = finger
         d.at = page.windowToLocal(finger)
-        d.drop = map.drops(this, d).minByOrNull { kotlin.math.abs(it.y - d.at.y) }
+        val (sides, gaps) = map.drops(this, d).partition { it.x != null }
+        d.drop = sides.filter { d.at.y in it.y..it.bottom }.minByOrNull { kotlin.math.abs(it.x!! - d.at.x) }
+            ?: gaps.minByOrNull { kotlin.math.abs(it.y - d.at.y) }
     }
 
     fun endDrag() {
@@ -464,7 +467,10 @@ private fun NoteEditorContent(
                     // On lined paper, text blocks sit flush so they stay on the lines.
                     verticalArrangement = Arrangement.spacedBy(if (lined) 0.dp else 6.dp),
                 ) {
-                    editor.doc.blocks.forEachIndexed { index, block ->
+                    val rows = editor.doc.rows()
+                    val pairs = rows.filter { it.size > 1 }.flatten().mapTo(HashSet()) { it.id }
+                    PageRows(rows.map { it.size }, if (lined) 0.dp else 6.dp) {
+                      editor.doc.blocks.forEachIndexed { index, block ->
                         key(block.id) {
                           BlockPlace(editor, block.id) {
                             when (block) {
@@ -473,11 +479,12 @@ private fun NoteEditorContent(
                                 is TableBlock -> TableBlockView(editor, block, wide)
                                 is ColumnsBlock -> ColumnsBlockView(editor, block, wide)
                                 is DividerBlock -> DividerBlockView(editor, block)
-                                is ImageBlock -> ImageBlockView(editor, block)
+                                is ImageBlock -> ImageBlockView(editor, block, paired = block.id in pairs)
                                 is DrawingBlock -> DrawingBlockView(editor, block)
                             }
                           }
                         }
+                      }
                     }
                     // Blank space under the note, down to the bottom of the page and a little past it
                     // (so the last line can scroll up from behind the keyboard). Tap it to keep typing.
@@ -495,6 +502,34 @@ private fun NoteEditorContent(
     }
     editor.sketching?.let { d ->
         DrawingOverlay(editor, d, onDone = { editor.saveDrawing(it) }, onCancel = { editor.sketching = null; editor.eraser = false })
+    }
+}
+
+/**
+ * The page's blocks top to bottom, with two small photos in a row laid side by side. One flat
+ * layout (not a Row inside the Column) so a photo keeps its picture when it joins or leaves a pair.
+ */
+@Composable
+private fun PageRows(rows: List<Int>, spacing: Dp, content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { blocks, constraints ->
+        val width = constraints.maxWidth
+        val between = 10.dp.roundToPx()
+        val full = constraints.copy(minWidth = 0, minHeight = 0)
+        val cell = (width * ImageBlock.SMALL).toInt()
+        var next = 0
+        val placed = rows.map { n ->
+            blocks.subList(next, next + n).map { it.measure(if (n == 1) full else full.copy(minWidth = cell, maxWidth = cell)) }.also { next += n }
+        }
+        val gap = spacing.roundToPx()
+        val height = placed.sumOf { row -> row.maxOf { it.height } } + gap * (placed.size - 1).coerceAtLeast(0)
+        layout(width, height) {
+            var y = 0
+            for (row in placed) {
+                var x = if (row.size == 1) 0 else (width - row.sumOf { it.width } - between * (row.size - 1)) / 2
+                for (p in row) { p.placeRelative(x, y); x += p.width + between }
+                y += row.maxOf { it.height } + gap
+            }
+        }
     }
 }
 

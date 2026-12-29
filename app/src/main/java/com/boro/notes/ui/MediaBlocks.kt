@@ -134,7 +134,7 @@ internal fun loadImage(context: Context, name: String): ImageBitmap? = runCatchi
 
 /** A photo with a caption. Tap it to select (resize, move, delete from the tools row); hold and drag to move it. */
 @Composable
-internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
+internal fun ImageBlockView(editor: DocEditor, block: ImageBlock, /** Next to another small photo: its place is already photo-sized. */ paired: Boolean = false) {
     val context = LocalContext.current
     var bitmap by remember(block.file) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(block.file) { bitmap = withContext(Dispatchers.IO) { loadImage(context, block.file) } }
@@ -143,7 +143,7 @@ internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
     Column(Modifier.fillMaxWidth().testTag(TAG_NOTE_IMAGE), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .fillMaxWidth(block.width.coerceIn(0.3f, 1f))
+                .fillMaxWidth(if (paired) 1f else block.width.coerceIn(0.3f, 1f))
                 .clip(RoundedCornerShape(12.dp))
                 .border(if (selected) 3.dp else 0.dp, if (selected) cs.primary else Color.Transparent, RoundedCornerShape(12.dp))
                 .clickable(enabled = !editor.readOnly) { editor.focused = block.id }
