@@ -5,6 +5,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -193,5 +194,12 @@ class SmootherEditingTest {
                 barOver(mine).assertDoesNotExist()
             }
         }
+
+        // The bar's look is chosen in the Page style menu, which stays open.
+        rule.onNodeWithTag("format-page").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bar-look-1").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bar-look-1").assertIsSelected()
     }
 }

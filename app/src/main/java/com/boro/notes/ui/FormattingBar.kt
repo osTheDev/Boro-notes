@@ -92,6 +92,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
@@ -153,6 +154,8 @@ internal fun FormattingBar(
     end: @Composable () -> Unit = {},
     /** Laid out as a block, wrapping onto more rows instead of scrolling sideways (the journal's book view). */
     block: Boolean = false,
+    /** More choices at the end of the Page style menu. */
+    pageExtras: @Composable () -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     var open by rememberSaveable { mutableStateOf(true) }
@@ -331,6 +334,7 @@ internal fun FormattingBar(
                     ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) {
                         // Stays open, so colour, lines and margin can be tried together.
                         PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)) }
+                        pageExtras()
                     }
                 }
             }
@@ -392,24 +396,35 @@ private fun FilledRow(tools: Int, groups: Int, content: @Composable () -> Unit) 
 }
 
 /**
- * Colours for a see-through bar lying on [paper]: the paper's own ink on nearly solid patches, with
- * the page showing faintly around them. Its menus are solid paper.
+ * Colours for the see-through bar over a book's page, dyed to match the book's cover ([cloth]):
+ * the colour of [paper] with a hint of cloth, or [dark] cloth with light icons. Tools sit on nearly
+ * solid patches, so writing on the page doesn't run through them; menus are solid.
  */
 @Composable
-internal fun SeeThroughTheme(paper: Paper, content: @Composable () -> Unit) {
+internal fun SeeThroughTheme(paper: Paper, cloth: Color, dark: Boolean, content: @Composable () -> Unit) {
     // Book pages on the default paper are cream whatever the app theme.
-    PaperTheme(if (paper.color.argb == null) paper.copy(color = PaperColor.CREAM) else paper) {
+    val under = when {
+        dark -> paper.copy(color = PaperColor.CHARCOAL)
+        paper.color.argb == null -> paper.copy(color = PaperColor.CREAM)
+        else -> paper
+    }
+    PaperTheme(under) {
         val cs = MaterialTheme.colorScheme
         val ink = cs.onSurface
-        // Nearly solid under the icons, so writing on the page doesn't run through them.
-        fun patch(tint: Color, strength: Float) = tint.copy(alpha = strength).compositeOver(cs.surface).copy(alpha = 0.9f)
+        // Pale cloth is dyed deeper under light icons, so they always stand out.
+        val dye = if (under.color.dark && cloth.luminance() > 0.12f) lerp(cloth, Color.Black, 0.5f) else cloth
+        val base = lerp(cs.surface, dye, if (dark) 0.3f else 0.08f)
+        fun patch(strength: Float) = lerp(base, dye, strength).copy(alpha = 0.9f)
+        val soft = ink.copy(alpha = 0.08f).compositeOver(base).copy(alpha = 0.9f)
+        val delete = Color(0xFFD32F2F).copy(alpha = 0.3f).compositeOver(base).copy(alpha = 0.9f)
         MaterialTheme(
             colorScheme = cs.copy(
-                primaryContainer = patch(ink, 0.08f), onPrimaryContainer = ink,
-                secondaryContainer = patch(Color(0xFFC9A227), 0.28f), onSecondaryContainer = ink,
-                tertiaryContainer = patch(Color(0xFFB5562B), 0.26f), onTertiaryContainer = ink,
-                errorContainer = patch(Color(0xFFD32F2F), 0.26f), onErrorContainer = ink,
-                surfaceVariant = patch(ink, 0.08f), onSurfaceVariant = ink,
+                surface = base, background = base, surfaceContainer = base, surfaceContainerLow = base,
+                primaryContainer = soft, onPrimaryContainer = ink,
+                secondaryContainer = patch(if (dark) 0.5f else 0.18f), onSecondaryContainer = ink,
+                tertiaryContainer = patch(if (dark) 0.85f else 0.34f), onTertiaryContainer = ink,
+                errorContainer = delete, onErrorContainer = ink,
+                surfaceVariant = soft, onSurfaceVariant = ink,
             ),
             content = content,
         )

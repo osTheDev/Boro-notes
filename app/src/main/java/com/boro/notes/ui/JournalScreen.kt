@@ -76,6 +76,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.LocalContentColor
@@ -589,6 +590,10 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
     var activeSide by remember { mutableStateOf("left") }
     val focusedSide = listOf("left", "right").firstOrNull { editors[it]?.focused != null }
     if (focusedSide != null && focusedSide != activeSide) SideEffect { activeSide = focusedSide }
+    // The bar's look, for every book: paper or dark, both dyed to match the cover.
+    val lookPrefs = androidx.compose.ui.platform.LocalContext.current.let { c -> remember { c.getSharedPreferences("look", android.content.Context.MODE_PRIVATE) } }
+    var darkBar by remember { mutableStateOf(lookPrefs.getBoolean("journalBarDark", false)) }
+    fun setDarkBar(on: Boolean) { darkBar = on; lookPrefs.edit().putBoolean("journalBarDark", on).apply() }
     // A tap anywhere on a page makes it the one being worked on: the bar crosses to the other one.
     // The page left behind lets go of what was selected, or it would hold on to the bar.
     fun workOn(side: String) {
@@ -720,7 +725,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         },
                     )
                 }
-                SpreadToolbar(editors["right"].takeIf { right != null && !vm.isIndex(right.id) }, over = editors["left"], visible = formatPinned && !reading && activeSide == "right")
+                SpreadToolbar(editors["right"].takeIf { right != null && !vm.isIndex(right.id) }, over = editors["left"], cloth = cloth, dark = darkBar, onDark = ::setDarkBar, visible = formatPinned && !reading && activeSide == "right")
             }
             // The spine: a darker band of cloth with a running stitch down it.
             Box(
@@ -750,7 +755,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         IconButton(onClick = { vm.setBookView(false) }, modifier = Modifier.testTag(TAG_BOOK_VIEW)) { Icon(Icons.Filled.CloseFullscreen, "Leave book view", tint = LocalContentColor.current) }
                     },
                 )
-                SpreadToolbar(editors["left"].takeIf { left != null && !showContents && !vm.isIndex(left.id) }, over = editors["right"], visible = formatPinned && !reading && activeSide == "left")
+                SpreadToolbar(editors["left"].takeIf { left != null && !showContents && !vm.isIndex(left.id) }, over = editors["right"], cloth = cloth, dark = darkBar, onDark = ::setDarkBar, visible = formatPinned && !reading && activeSide == "left")
             }
         }
     }
@@ -894,7 +899,7 @@ private fun SpreadPage(
  * under the header of the facing page so it never covers the words being typed.
  */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: DocEditor?, /** The page it lies on, which shows through it. */ over: DocEditor?, visible: Boolean) {
+private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: DocEditor?, /** The page it lies on, which shows through it. */ over: DocEditor?, cloth: Color, dark: Boolean, onDark: (Boolean) -> Unit, visible: Boolean) {
     AnimatedVisibility(
         visible = visible && editor != null,
         modifier = Modifier.align(Alignment.TopCenter).padding(start = 8.dp, end = 8.dp, top = 52.dp),
@@ -905,7 +910,7 @@ private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: Do
         var shown by remember { mutableStateOf(editor) }
         if (editor != null) shown = editor
         shown?.let { ed ->
-            SeeThroughTheme(over?.doc?.paper ?: ed.doc.paper) {
+            SeeThroughTheme(over?.doc?.paper ?: ed.doc.paper, cloth, dark) {
                 val cs = MaterialTheme.colorScheme
                 // No shadow: it would show through as a dark smudge.
                 Surface(
@@ -914,7 +919,12 @@ private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: Do
                     contentColor = cs.onSurface,
                     border = androidx.compose.foundation.BorderStroke(1.dp, cs.onSurface.copy(alpha = 0.18f)),
                     modifier = Modifier.fillMaxWidth().testTag(TAG_SPREAD_TOOLBAR),
-                ) { FormattingBar(ed, atTop = true, block = true) }
+                ) {
+                    FormattingBar(ed, atTop = true, block = true, pageExtras = {
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        PopupSection("Toolbar") { ChoiceChips(listOf("Paper", "Dark"), if (dark) 1 else 0, "bar-look") { onDark(it == 1) } }
+                    })
+                }
             }
         }
     }
