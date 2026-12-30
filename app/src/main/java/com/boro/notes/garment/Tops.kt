@@ -164,6 +164,9 @@ object Tops {
 
     // ---- Geometry ----
 
+    /** How far down a front yoke sits. */
+    fun yokeY(d: Dims) = d.chestLine * 0.42f + 0.6f
+
     /** The right half's key points and lines, worked out once per size change. */
     class Shape(
         val d: Dims,
@@ -381,10 +384,14 @@ object Tops {
             )
             right += GLine(leaf, LineKind.SEAM, closed = true)
             right += GLine(Pieces.inset(leaf, 0.15f).slice(1..3), LineKind.STITCH)
+            // The neck edge between the collar's ends, so the inside of the neck is a panel of its own.
+            right += GLine(listOf(Pt(0f, sp.frontNeck + 0.1f), leaf[3]), LineKind.SEAM)
         }
         if (hooded(g)) {
             val face = Garments.smooth(listOf(Pt(0f, sp.frontNeck - 0.3f), Pt(nw - 0.2f, 0f), Pt(nw + 1.1f, -4f), Pt(nw + 0.8f, -7.5f), Pt(0f, -9.8f)), 8)
             right += GLine(face, LineKind.SEAM)
+            // The neck seam: the hood and the body are panels of their own.
+            right += GLine(Garments.quad(Pt(0f, sp.frontNeck + 0.4f), Pt(nw * 0.75f, sp.frontNeck + 0.4f), Pt(nw + 0.6f, 0.3f), 10), LineKind.SEAM)
             right += GLine(face.map { Pt(it.x + 0.35f, it.y) }.dropLast(3), LineKind.STITCH)
             if (f.drawcords) {
                 right += GLine(listOf(Pt(1f, sp.frontNeck - 0.4f), Pt(1.25f, sp.frontNeck + 6f)), LineKind.SEAM)
@@ -448,7 +455,7 @@ object Tops {
         }
         // Type one: a straight front yoke, and a pleat each side of the placket.
         if (g.kind == GarmentKind.TYPE_ONE) {
-            val yy = d.chestLine * 0.42f + 0.6f
+            val yy = yokeY(d)
             if (f.yoke) {
                 right += GLine(listOf(Pt(s.placket, yy), Pt(armX(yy), yy)), LineKind.SEAM)
                 right += GLine(listOf(Pt(s.placket, yy + 0.25f), Pt(armX(yy + 0.25f) - 0.05f, yy + 0.25f)), LineKind.STITCH)

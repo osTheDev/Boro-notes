@@ -1,6 +1,8 @@
 package com.boro.notes
 
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.key.Key
@@ -364,6 +366,55 @@ class CoverDesignsLayoutTest {
         val patch = designsVm.garment.value!!.garment.front.pieces.single()
         assertEquals("Elbow patch", patch.name)
         assertTrue(patch.mirror)
+    }
+
+    @Test
+    fun aJacketIsCutIntoSectionsWithAFinger() {
+        val notes = FakeNoteRepository()
+        val designsVm = com.boro.notes.ui.DesignsViewModel(FakeDesignRepository(), notes, SavedStateHandle())
+        rule.setContent { testRoot(NotesViewModel(notes, SavedStateHandle()), designsVm) }
+        fun marks() = designsVm.garment.value!!.garment.front.marks
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_DESIGN).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-tops").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-DETROIT-BASIC").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("wheel-open").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("garment-sections").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("section-yoke").performClick()
+        rule.waitForIdle()
+        assertTrue(marks().single().split)
+        // A second line, dragged across the body.
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).performTouchInput { swipe(center + Offset(-50f, 20f), center + Offset(50f, 20f), 300) }
+        rule.waitForIdle()
+        assertEquals(2, marks().size)
+        // Then a curved one, and it's rubbed out by a tap; undo brings it back.
+        rule.onNodeWithTag("garment-sections").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("section-line-1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).performTouchInput {
+            down(center + Offset(-50f, 35f)); moveTo(center + Offset(-25f, 45f)); moveTo(center + Offset(0f, 48f)); moveTo(center + Offset(25f, 45f)); moveTo(center + Offset(50f, 35f)); up()
+        }
+        rule.waitForIdle()
+        assertEquals(3, marks().size)
+        assertTrue(marks().last().pts().size > 4)
+        rule.onNodeWithTag("garment-sections").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("section-erase").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).performTouchInput { click(center + Offset(0f, 48f)) }
+        rule.waitForIdle()
+        assertEquals(2, marks().size)
+        rule.onNodeWithTag("garment-undo").performClick()
+        rule.waitForIdle()
+        assertEquals(3, marks().size)
     }
 
     @Test

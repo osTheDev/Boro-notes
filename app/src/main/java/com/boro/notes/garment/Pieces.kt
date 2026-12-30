@@ -82,6 +82,8 @@ data class Piece(
     val keepRatio: Boolean = true,
     /** Points and stitch/dot lines drawn on the piece; they move and mirror with it. */
     val marks: List<Mark> = emptyList(),
+    /** Colours of the sections its section lines cut it into (see Sections.kt); the rest is in its own cloth. */
+    val fills: List<FillSeed> = emptyList(),
 ) {
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
 
@@ -318,11 +320,20 @@ object Pieces {
         val art = g.art(side)
         val p = art.pieces.first { it.id == id }
         fun above(m: Mark) = m.pts().let { q -> q.sumOf { it.y.toDouble() } / q.size.coerceAtLeast(1) } < cut
-        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut }, marks = p.marks.filter(::above))
-        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut }, marks = p.marks.filterNot(::above))
+        val a = p.copy(name = p.name + " top", points = flat(top), round = false, hardware = p.hardware.filter { it.y < cut }, marks = p.marks.filter { it.split || above(it) }).let { half(p, it) }
+        val z = p.copy(id = nid, name = p.name + " bottom", points = flat(bottom), round = false, hardware = p.hardware.filter { it.y >= cut }, marks = p.marks.filter { it.split || !above(it) }).let { half(p, it) }
         val i = art.pieces.indexOf(p)
         val list = art.pieces.toMutableList().apply { set(i, a); add(i + 1, z) }
         return g.withArt(side, art.copy(pieces = list)) to nid
+    }
+
+    /** A half of [p] keeps only the section lines that cross it, and the colours it had there. */
+    private fun half(p: Piece, half: Piece): Piece {
+        val plain = half.copy(marks = half.marks.filterNot { it.split })
+        val lines = half.marks.filter { it.split }.fold(plain) { acc, m ->
+            acc.copy(marks = acc.marks + m).takeIf { Sections.of(it).size > Sections.of(acc).size } ?: acc
+        }
+        return Sections.carry(p, lines)
     }
 
     /** The part of a closed outline above (or below) the line y = [cut]. */
@@ -408,6 +419,7 @@ object Pieces {
         points = p.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy },
         hardware = p.hardware.map { it.copy(x = it.x + dx, y = it.y + dy) },
         marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) v + dx else v + dy }) },
+        fills = p.fills.map { it.copy(x = it.x + dx, y = it.y + dy) },
     )
 
     fun nearestVertex(p: Piece, at: Pt, tol: Float, d: Dims? = null): Int? {
@@ -674,6 +686,7 @@ object Pieces {
         points = flat(p.pts().map { Pt(fx(it.x), fy(it.y)) }),
         hardware = p.hardware.map { it.copy(x = fx(it.x), y = fy(it.y)) },
         marks = p.marks.map { m -> m.copy(points = m.points.mapIndexed { i, v -> if (i % 2 == 0) fx(v) else fy(v) }) },
+        fills = p.fills.map { it.copy(x = fx(it.x), y = fy(it.y)) },
     )
 
     /** Puts points that were on a leg seam back on it (after the piece is stretched). */

@@ -632,10 +632,27 @@ object Garments {
         d.lines.filter { it.kind == LineKind.OUTLINE || it.kind == LineKind.SEAM }.map { if (it.closed) it.pts + it.pts.first() else it.pts } +
             art.pieces.filter { !it.hidden }.flatMap { p -> Pieces.outlines(p).map { it + it.first() } }
 
-    /** The base panel around [at], or null if it's open. */
+    /** The base panel (or the section of it) around [at], or null if it's open. */
     fun panel(g: Garment, side: GarmentSide, at: Pt): List<Pt>? {
         val d = draw(g, side)
         val walls = walls(d, g.art(side))
+        val whole = flood(d, walls, at) ?: return null
+        val lines = Sections.lines(d, g.art(side))
+        if (lines.isEmpty()) return whole
+        // Section lines cut the panel exactly, so the colours meet right on the line.
+        val part = Sections.cut(whole, lines).firstOrNull { Pad.contains(it, at) } ?: return whole
+        // A line that ends on something inside the panel (a pocket) only divides it together with that.
+        val inner = lines.filter { l -> l.zipWithNext().any { (a, b) -> (1..3).any { k -> inside(part, a + (b - a) * (k / 4f)) } } }
+        if (inner.isEmpty()) return part
+        val again = flood(d, walls + inner, at) ?: return part
+        return Sections.cut(again, lines).firstOrNull { Pad.contains(it, at) } ?: again
+    }
+
+    /** Well inside [poly], not on its edge. */
+    private fun inside(poly: List<Pt>, p: Pt) =
+        Pad.contains(poly, p) && poly.indices.all { Marks.nearestOnSegment(p, poly[it], poly[(it + 1) % poly.size]).dist(p) > 0.3f }
+
+    private fun flood(d: GarmentDrawing, walls: List<List<Pt>>, at: Pt): List<Pt>? {
         val ox = d.bounds.minX
         val oy = d.bounds.minY
         val strokes = walls.filter { it.size >= 2 }.map { pts -> PadStroke(0xFF000000, 0.001f, pts.flatMap { listOf(it.x - ox, it.y - oy) }, smooth = false) }
@@ -643,10 +660,23 @@ object Garments {
         return poly.map { Pt(it.x + ox, it.y + oy) }
     }
 
+    /** The fill of the panel at [at], or -1: a pocket on a filled panel is a panel of its own. */
+    private fun fillAt(g: Garment, side: GarmentSide, at: Pt): Int {
+        val mine = panel(g, side, at)
+        return g.art(side).fills.indexOfLast { s ->
+            (mine == null || Pad.contains(mine, Pt(s.x, s.y))) && panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true
+        }
+    }
+
+    /** The filled base panels, big ones first so a pocket's colour lies on its panel's. */
+    fun filled(g: Garment, side: GarmentSide): List<Pair<List<Pt>, com.boro.notes.studio.Fabric>> =
+        g.art(side).fills.mapNotNull { s -> s.cloth?.let { c -> panel(g, side, Pt(s.x, s.y))?.let { it to c } } }
+            .sortedByDescending { Sections.area(it.first) }
+
     /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
     fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null, swatch: com.boro.notes.studio.Swatch? = null): Garment {
         val art = g.art(side)
-        val existing = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
+        val existing = fillAt(g, side, at)
         if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave, swatch = swatch) else s }))
         if (panel(g, side, at) == null) return g
         return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave, swatch)))
@@ -655,7 +685,7 @@ object Garments {
     /** Takes away the base fill under [at]. */
     fun unfill(g: Garment, side: GarmentSide, at: Pt): Garment {
         val art = g.art(side)
-        val i = art.fills.indexOfLast { s -> panel(g, side, Pt(s.x, s.y))?.let { Pad.contains(it, at) } == true }
+        val i = fillAt(g, side, at)
         return if (i < 0) g else g.withArt(side, art.copy(fills = art.fills.filterIndexed { j, _ -> j != i }))
     }
 
