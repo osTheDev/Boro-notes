@@ -183,13 +183,18 @@ class Raster(val w: Int, val h: Int, val px: IntArray = IntArray(w * h) { WHITE 
     /**
      * Fills the area of one colour around (x, y), out to wherever the colour changes, with [c]
      * (or the [fabric] pattern). [tolerance] (0..255 per channel) lets it spread over near colours.
+     * It never crosses pixels that are [walls] (a locked garment outline); tapping right on one fills beside it.
      */
-    fun flood(x: Int, y: Int, c: Int, tolerance: Int = 0, fabric: FabricInk? = null): IRect {
+    fun flood(x: Int, y: Int, c: Int, tolerance: Int = 0, fabric: FabricInk? = null, walls: ((Int) -> Boolean)? = null): IRect {
         if (x !in 0 until w || y !in 0 until h) return IRect.EMPTY
+        if (walls != null && walls(y * w + x)) {
+            val (nx, ny) = beside(x, y, walls) ?: return IRect.EMPTY
+            return flood(nx, ny, c, tolerance, fabric, walls)
+        }
         val target = px[y * w + x]
         if (fabric == null && target == c && tolerance == 0) return IRect.EMPTY
         val mask = BooleanArray(w * h)
-        fun match(i: Int) = !mask[i] && near(px[i], target, tolerance)
+        fun match(i: Int) = !mask[i] && near(px[i], target, tolerance) && (walls == null || !walls(i))
         var minX = x; var maxX = x; var minY = y; var maxY = y
         var stack = IntArray(1024)
         var sp = 0
@@ -225,6 +230,17 @@ class Raster(val w: Int, val h: Int, val px: IntArray = IntArray(w * h) { WHITE 
             if (mask[i]) px[i] = fabric?.at(xx, yy) ?: c
         }
         return IRect(minX, minY, maxX + 1, maxY + 1)
+    }
+
+    /** The nearest pixel to (x, y) that isn't a wall, within a line's width or so. */
+    private fun beside(x: Int, y: Int, walls: (Int) -> Boolean): Pair<Int, Int>? {
+        for (d in 1..4) for (dy in -d..d) for (dx in -d..d) {
+            if (max(abs(dx), abs(dy)) != d) continue
+            val nx = x + dx
+            val ny = y + dy
+            if (nx in 0 until w && ny in 0 until h && !walls(ny * w + nx)) return nx to ny
+        }
+        return null
     }
 
     // ---- Shapes ----

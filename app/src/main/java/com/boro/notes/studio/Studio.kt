@@ -83,9 +83,10 @@ data class SketchPad(
 /**
  * A Paint picture: [file] is its PNG in filesDir/images, [w] × [h] pixels on a [bg] background.
  * [rev] goes up each time the PNG is saved (so thumbnails reload); 0 means nothing painted yet.
+ * [outline] is a garment locked under the paint; the PNG holds only the paint, never the outline.
  */
 @Serializable
-data class PaintRef(val file: String, val w: Int, val h: Int, val bg: Long = 0xFFFFFFFF, val rev: Int = 0)
+data class PaintRef(val file: String, val w: Int, val h: Int, val bg: Long = 0xFFFFFFFF, val rev: Int = 0, val outline: com.boro.notes.paint.PaintOutline? = null)
 
 /** A side of the pad, for growing it. */
 enum class PadSide { LEFT, TOP, RIGHT, BOTTOM }

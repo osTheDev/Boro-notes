@@ -104,6 +104,38 @@ class CoverStudioLayoutTest {
     }
 
     @Test
+    fun paintsOnAGarmentOutline() {
+        val notes = FakeNoteRepository()
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val designs = FakeDesignRepository()
+        rule.setContent {
+            testRoot(NotesViewModel(notes, SavedStateHandle()), DesignsViewModel(designs, notes, SavedStateHandle()), projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas), ideasVm = ideasVm)
+        }
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-SKETCH").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_IDEA).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-paint-garment").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("outline-side-1").performClick()
+        rule.onNodeWithTag("outline-JEAN-STRAIGHT").performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag("paint-outline")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAINT_CANVAS).performTouchInput { swipe(center, center + Offset(80f, 40f)) }
+        rule.waitForIdle()
+        assertEquals("Straight jeans, back", ideasVm.open.value?.idea?.title)
+        rule.onNodeWithTag("paint-outline").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("paint-outline-place-1").performClick()
+        rule.waitForIdle()
+        assertEquals(com.boro.notes.paint.OutlinePlace.OVER, ideasVm.open.value?.pad?.paint?.outline?.place)
+        rule.onNodeWithTag("paint-outline-walls").assertIsDisplayed()
+    }
+
+    @Test
     fun paintShapesPopupHoldsAllItsSettings() {
         val notes = FakeNoteRepository()
         val ideas = FakeIdeaRepository()

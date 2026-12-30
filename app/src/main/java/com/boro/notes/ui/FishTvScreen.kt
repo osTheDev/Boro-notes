@@ -729,7 +729,6 @@ private fun PaintPane(ideasVm: IdeasViewModel, onOpen: () -> Unit) {
     val paintings = remember(ideas) {
         ideas.filter { it.kind == IdeaKind.SKETCH }.mapNotNull { i -> StudioJson.pad(i.content).paint?.let { i to it } }
     }
-    val context = LocalContext.current
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
         contentPadding = PaddingValues(12.dp),
@@ -755,11 +754,9 @@ private fun PaintPane(ideasVm: IdeasViewModel, onOpen: () -> Unit) {
             Column(
                 Modifier.clip(RoundedCornerShape(10.dp)).clickable { onOpen(); ideasVm.openIdea(idea.id) }.testTag("tv-painting-${idea.id}"),
             ) {
-                val image by produceState<ImageBitmap?>(null, ref.file, ref.rev) {
-                    value = withContext(Dispatchers.IO) { loadImage(context, ref.file) }
-                }
+                val image = rememberPainting(ref)
                 Box(Modifier.fillMaxWidth().aspectRatio(TV_ASPECT).clip(RoundedCornerShape(10.dp)).background(Color(ref.bg.toInt()))) {
-                    image?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+                    if (image != null) Image(image, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 }
                 Text(
                     idea.title.ifBlank { "Painting" },

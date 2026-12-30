@@ -143,7 +143,7 @@ const val TAG_IDEA_PREFIX = "idea-"
 
 /** The Sketch tab: a grid of quick ideas (sketches and collages), filtered by collection. */
 @Composable
-fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = Modifier, view: ShelfView = ShelfView.MEDIUM) {
+fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = Modifier, view: ShelfView = ShelfView.MEDIUM, profile: com.boro.notes.garment.Profile? = null) {
     val shown by vm.shown.collectAsStateWithLifecycle()
     val all by vm.ideas.collectAsStateWithLifecycle()
     val collections by vm.collections.collectAsStateWithLifecycle()
@@ -238,12 +238,13 @@ fun SketchBoard(vm: IdeasViewModel, designs: List<Design>, modifier: Modifier = 
                 }
             }
         }
-        NewIdeaFab(vm, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp))
+        NewIdeaFab(vm, designs, profile, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp))
     }
 }
 
 @Composable
-private fun NewIdeaFab(vm: IdeasViewModel, modifier: Modifier) {
+private fun NewIdeaFab(vm: IdeasViewModel, designs: List<Design>, profile: com.boro.notes.garment.Profile?, modifier: Modifier) {
+    var picking by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(false) }
     val photos = rememberPhotoSource { file -> vm.create(IdeaKind.SKETCH, photo = file) }
     Box(modifier) {
@@ -260,6 +261,10 @@ private fun NewIdeaFab(vm: IdeasViewModel, modifier: Modifier) {
                 onClick = { open = false; vm.createPaint() }, modifier = Modifier.testTag("new-paint"),
             )
             DropdownMenuItem(
+                text = { Text("Paint on a garment") }, leadingIcon = { Icon(Icons.Filled.Checkroom, null) },
+                onClick = { open = false; picking = true }, modifier = Modifier.testTag("new-paint-garment"),
+            )
+            DropdownMenuItem(
                 text = { Text("Trace a photo") }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
                 onClick = { open = false; photos.camera() },
             )
@@ -273,6 +278,7 @@ private fun NewIdeaFab(vm: IdeasViewModel, modifier: Modifier) {
             )
         }
     }
+    if (picking) GarmentOutlinePicker(designs, profile, onPick = { picking = false; vm.createPaint(it) }, onDismiss = { picking = false })
 }
 
 /** A Paint picture (a sketch whose pixels live in a PNG). The content check is cheap: no JSON parse. */

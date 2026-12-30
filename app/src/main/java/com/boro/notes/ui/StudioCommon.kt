@@ -123,6 +123,16 @@ fun rememberStoredImage(file: String?, version: Any? = null): ImageBitmap? {
     return bitmap
 }
 
+/** A Paint picture as it looks: its pixels, with the garment outline when it has one. */
+@Composable
+fun rememberPainting(ref: com.boro.notes.studio.PaintRef): ImageBitmap? {
+    if (ref.outline == null) return rememberStoredImage(ref.file, ref.rev)
+    val context = LocalContext.current
+    var bitmap by remember(ref.file) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(ref) { bitmap = withContext(Dispatchers.IO) { PaintController.picture(context, ref) } }
+    return bitmap
+}
+
 @Composable
 fun StoredImage(file: String?, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop, alpha: Float = 1f) {
     val bitmap = rememberStoredImage(file)
@@ -500,7 +510,7 @@ fun PadSurface(pad: SketchPad, width: androidx.compose.ui.unit.Dp, modifier: Mod
     val paint = pad.paint
     if (paint != null) {
         // A Paint picture: its pixels, kept crisp (no smoothing) like MS Paint.
-        val bitmap = rememberStoredImage(paint.file, paint.rev)
+        val bitmap = rememberPainting(paint)
         Box(modifier.size(width, unitDp * pad.padH).clipToBounds().background(Color(paint.bg))) {
             if (bitmap != null) {
                 Image(bitmap, null, contentScale = ContentScale.FillBounds, filterQuality = androidx.compose.ui.graphics.FilterQuality.None, modifier = Modifier.matchParentSize())
