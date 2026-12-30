@@ -715,7 +715,7 @@ private fun BlockPlace(editor: DocEditor, id: String, content: @Composable () ->
 
 /** Recolours the note's content for its paper; the default paper follows the app theme. */
 @Composable
-private fun PaperTheme(paper: Paper, content: @Composable () -> Unit) {
+internal fun PaperTheme(paper: Paper, content: @Composable () -> Unit) {
     val argb = paper.color.argb
     if (argb == null) {
         content()

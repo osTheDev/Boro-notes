@@ -174,6 +174,14 @@ class SmootherEditingTest {
         rule.waitForIdle()
         fun barOver(side: String) = rule.onNode(hasTestTag(TAG_SPREAD_TOOLBAR) and hasAnyAncestor(hasTestTag(side)))
 
+        // Everything is on the bar at once: nothing is off its edge.
+        words(TAG_LEFT_PAGE).performClick()
+        rule.waitForIdle()
+        for (tool in listOf("format-undo", "format-highlight", "format-bullets", "insert-check", "insert-drawing", "format-page")) {
+            rule.onNodeWithTag(tool).assertIsDisplayed()
+        }
+        rule.onNodeWithTag("format-indent").assertDoesNotExist()
+
         // Back and forth, below the bar where the page is free.
         repeat(2) {
             for ((mine, other) in listOf(TAG_LEFT_PAGE to TAG_RIGHT_PAGE, TAG_RIGHT_PAGE to TAG_LEFT_PAGE)) {

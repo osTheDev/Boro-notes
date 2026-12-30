@@ -91,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
@@ -198,8 +199,10 @@ internal fun FormattingBar(
     val objectSelected = focusedBlock is TableBlock || focusedBlock is ImageBlock || focusedBlock is DrawingBlock || focusedBlock is DividerBlock
 
     Surface(
-        tonalElevation = 3.dp,
-        shadowElevation = if (atTop) 2.dp else 6.dp,
+        color = if (block) Color.Transparent else cs.surface,
+        contentColor = cs.onSurface,
+        tonalElevation = if (block) 0.dp else 3.dp,
+        shadowElevation = if (block) 0.dp else if (atTop) 2.dp else 6.dp,
         modifier = Modifier.fillMaxWidth().testTag(TAG_FORMAT_BAR),
     ) {
       Column {
@@ -212,13 +215,14 @@ internal fun FormattingBar(
                     horizontalArrangement = if (atTop) Arrangement.Start else Arrangement.End,
                 ) { showPill() }
             } else {
-            val tools: @Composable () -> Unit = {
-              // First and always there, whatever is selected.
+            // Undo comes first and is always there, whatever is selected.
+            val undoTools: @Composable () -> Unit = {
               ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
                   ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "format-undo", enabled = editor.canUndo) { editor.undo() }
                   ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "format-redo", enabled = editor.canRedo) { editor.redo() }
               }
-              if (rich != null) {
+            }
+            val textTools: @Composable () -> Unit = {
                 // Text: paragraph style, B I U S, colour, highlight.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
                     ToolMenu(Icons.Filled.TextFields, "Text style", "format-style") { close ->
@@ -273,7 +277,10 @@ internal fun FormattingBar(
                         )
                     }
                 }
-                // Lists.
+            }
+            // Laid out as a block, outdent and indent only take up room in a list.
+            val indents = !block || rich?.isList == true
+            val listTools: @Composable () -> Unit = {
                 ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
                     ToolButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", "format-bullets", enabled = rich != null, selected = rich?.isUnorderedList == true) {
                         rich?.toggleUnorderedList()
@@ -281,26 +288,31 @@ internal fun FormattingBar(
                     ToolButton(Icons.Filled.FormatListNumbered, "Numbers", "format-numbers", enabled = rich != null, selected = rich?.isOrderedList == true) {
                         rich?.toggleOrderedList()
                     }
-                    ToolButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", "format-outdent", enabled = rich?.canDecreaseListLevel == true) {
+                    if (indents) ToolButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", "format-outdent", enabled = rich?.canDecreaseListLevel == true) {
                         rich?.decreaseListLevel()
                     }
-                    ToolButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", "format-indent", enabled = rich?.canIncreaseListLevel == true) {
+                    if (indents) ToolButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", "format-indent", enabled = rich?.canIncreaseListLevel == true) {
                         rich?.increaseListLevel()
                     }
                 }
-              }
-              if (!objectSelected) {
-                // Insert blocks.
+            }
+            val insertTools: @Composable () -> Unit = {
                 ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
                     ToolButton(Icons.Filled.CheckBox, "Checklist", "insert-check") { insert(CheckBlock(NoteDoc.newId())) }
                     ToolButton(Icons.Filled.TableChart, "Insert table", "insert-table") {
                         val t = TableBlock.blank(); insert(t, "${t.id}@0,0")
                     }
-                    ToolButton(Icons.Filled.ViewColumn, "Insert 2 columns", "insert-columns") {
-                        val c = ColumnsBlock(NoteDoc.newId(), listOf("", "")); insert(c, "${c.id}#0")
-                    }
-                    ToolButton(Icons.Filled.ViewWeek, "Insert 3 columns", "insert-columns-3") {
-                        val c = ColumnsBlock(NoteDoc.newId(), listOf("", "", "")); insert(c, "${c.id}#0")
+                    fun columns(n: Int) { val c = ColumnsBlock(NoteDoc.newId(), List(n) { "" }); insert(c, "${c.id}#0") }
+                    if (block) ToolMenu(Icons.Filled.ViewColumn, "Insert columns", "insert-columns", backToTyping = false) { close ->
+                        for (n in 2..3) DropdownMenuItem(
+                            text = { Text("$n columns") },
+                            leadingIcon = { Icon(if (n == 2) Icons.Filled.ViewColumn else Icons.Filled.ViewWeek, null) },
+                            onClick = { columns(n); close() },
+                            modifier = Modifier.testTag("insert-columns-$n"),
+                        )
+                    } else {
+                        ToolButton(Icons.Filled.ViewColumn, "Insert 2 columns", "insert-columns") { columns(2) }
+                        ToolButton(Icons.Filled.ViewWeek, "Insert 3 columns", "insert-columns-3") { columns(3) }
                     }
                     ToolButton(Icons.Filled.HorizontalRule, "Insert divider", "insert-divider") { insert(DividerBlock(NoteDoc.newId())) }
                     ToolButton(Icons.Filled.AddPhotoAlternate, "Insert photo", "insert-image") {
@@ -313,24 +325,43 @@ internal fun FormattingBar(
                         editor.sketching = DrawingBlock(NoteDoc.newId(), pattern = 1)
                     }
                 }
-                // Page look.
+            }
+            val pageTools: @Composable () -> Unit = {
                 ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
                     ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) {
                         // Stays open, so colour, lines and margin can be tried together.
                         PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)) }
                     }
                 }
-              }
-              if (focusedBlock != null && focusedBlock !is TextBlock) BlockTools(editor, focusedBlock, label = objectSelected)
-                if (!block) ToolButton(Icons.Filled.KeyboardArrowDown, "Hide formatting", "format-hide") { open = false }
+            }
+            val blockTools: (@Composable () -> Unit)? = focusedBlock?.takeIf { it !is TextBlock }?.let { b -> { BlockTools(editor, b, label = objectSelected) } }
+            val tools: @Composable () -> Unit = {
+                undoTools()
+                if (rich != null) { textTools(); listTools() }
+                if (!objectSelected) { insertTools(); pageTools() }
+                blockTools?.invoke()
+                ToolButton(Icons.Filled.KeyboardArrowDown, "Hide formatting", "format-hide") { open = false }
             }
             if (block) {
-                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                androidx.compose.foundation.layout.FlowRow(
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) { tools() }
+                // Two rows that fill the width: the tools share it evenly, so there's no empty space.
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!objectSelected) {
+                        if (rich != null) FilledRow(tools = 9, groups = 2) { undoTools(); textTools() }
+                        FilledRow(tools = (if (rich != null && indents) 4 else 2) + 7, groups = 3) {
+                            if (rich != null) listTools() else undoTools()
+                            insertTools()
+                            pageTools()
+                        }
+                    }
+                    if (blockTools != null) @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class) androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (objectSelected) undoTools()
+                        blockTools()
+                    }
+                }
             } else {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -343,6 +374,45 @@ internal fun FormattingBar(
           end()
         }
       }
+    }
+}
+
+/** How wide a [ToolButton] is; rows that fill the width stretch or squeeze it. */
+private val LocalToolWidth = androidx.compose.runtime.compositionLocalOf { 42.dp }
+
+/** A row of [groups] tool groups holding [tools] buttons between them, sized to fill the width. */
+@Composable
+private fun FilledRow(tools: Int, groups: Int, content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val each = ((maxWidth - 4.dp * groups - 6.dp * (groups - 1)) / tools).coerceIn(30.dp, 64.dp)
+        CompositionLocalProvider(LocalToolWidth provides each) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        }
+    }
+}
+
+/**
+ * Colours for a see-through bar lying on [paper]: the paper's own ink on nearly solid patches, with
+ * the page showing faintly around them. Its menus are solid paper.
+ */
+@Composable
+internal fun SeeThroughTheme(paper: Paper, content: @Composable () -> Unit) {
+    // Book pages on the default paper are cream whatever the app theme.
+    PaperTheme(if (paper.color.argb == null) paper.copy(color = PaperColor.CREAM) else paper) {
+        val cs = MaterialTheme.colorScheme
+        val ink = cs.onSurface
+        // Nearly solid under the icons, so writing on the page doesn't run through them.
+        fun patch(tint: Color, strength: Float) = tint.copy(alpha = strength).compositeOver(cs.surface).copy(alpha = 0.9f)
+        MaterialTheme(
+            colorScheme = cs.copy(
+                primaryContainer = patch(ink, 0.08f), onPrimaryContainer = ink,
+                secondaryContainer = patch(Color(0xFFC9A227), 0.28f), onSecondaryContainer = ink,
+                tertiaryContainer = patch(Color(0xFFB5562B), 0.26f), onTertiaryContainer = ink,
+                errorContainer = patch(Color(0xFFD32F2F), 0.26f), onErrorContainer = ink,
+                surfaceVariant = patch(ink, 0.08f), onSurfaceVariant = ink,
+            ),
+            content = content,
+        )
     }
 }
 
@@ -565,7 +635,7 @@ internal fun ToolButton(
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(42.dp)
+            .size(LocalToolWidth.current, 42.dp)
             .bounce(source)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) tint.copy(alpha = 0.18f) else Color.Transparent)
@@ -612,6 +682,8 @@ internal fun ToolMenu(
     tag: String,
     enabled: Boolean = true,
     accent: Color? = null,
+    /** Bring the keyboard back when it closes, if it was up. */
+    backToTyping: Boolean = true,
     content: @Composable (close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -626,6 +698,7 @@ internal fun ToolMenu(
         open = false
         if (!typing) return
         typing = false
+        if (!backToTyping) return
         scope.launch {
             delay(120) // the menu's window has to be gone before the page can ask for the keyboard
             keyboard?.show()
