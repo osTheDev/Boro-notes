@@ -43,8 +43,6 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,7 +62,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.TextFormat
 import androidx.compose.material.icons.filled.Check
@@ -77,12 +74,10 @@ import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -126,8 +121,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.boro.notes.data.BookOutline
+import com.boro.notes.data.FrontPage
 import com.boro.notes.data.Journal
 import com.boro.notes.data.JournalPage
+import com.boro.notes.data.OutlineEntry
 import com.boro.notes.ui.theme.HomePattern
 import com.boro.notes.notes.NoteDoc
 import com.boro.notes.notes.Paper
@@ -485,6 +483,9 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
     val swing = remember(book.id) { Animatable(0f) }
     LaunchedEffect(book.id) { swing.animateTo(1f, tween(900, easing = FastOutSlowInEasing)) }
     var listOpen by rememberSaveable(book.id) { mutableStateOf(false) }
+    val outline by vm.outline.collectAsStateWithLifecycle()
+    var heading by remember { mutableStateOf<HeadingEdit?>(null) }
+    heading?.let { HeadingDialog(vm, it, onDismiss = { heading = null }) }
 
     Box(Modifier.fillMaxSize().testTag(TAG_OPEN_BOOK)) {
         if (wide && bookView) {
@@ -493,11 +494,12 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
         } else if (wide) {
             Row(Modifier.fillMaxSize()) {
                 PageList(
-                    book, pages, page?.id,
+                    vm, book, pages, outline, page?.id,
                     onOpen = vm::openPage,
                     onToday = vm::newPageToday,
                     onNew = vm::newPage,
                     onBack = onBack,
+                    onHeading = { heading = it },
                     modifier = Modifier.width(300.dp).fillMaxHeight(),
                 )
                 VerticalDivider()
@@ -509,11 +511,13 @@ private fun OpenBook(vm: JournalViewModel, book: Journal, wide: Boolean, onBack:
             }
         } else if (listOpen || page == null) {
             PageList(
-                book, pages, page?.id,
+                vm, book, pages, outline, page?.id,
                 onOpen = { vm.openPage(it); listOpen = false },
                 onToday = { vm.newPageToday(); listOpen = false },
                 onNew = { vm.newPage(); listOpen = false },
                 onBack = { if (listOpen && page != null) listOpen = false else onBack() },
+                onHeading = { heading = it },
+                onAdded = { listOpen = false },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -585,7 +589,10 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
     var activeSide by remember { mutableStateOf("left") }
     val focusedSide = listOf("left", "right").firstOrNull { editors[it]?.focused != null }
     if (focusedSide != null && focusedSide != activeSide) SideEffect { activeSide = focusedSide }
-    var chapterEdit by remember { mutableStateOf<ChapterEdit?>(null) }
+    var heading by remember { mutableStateOf<HeadingEdit?>(null) }
+    val outline by vm.outline.collectAsStateWithLifecycle()
+    // A row being dragged in the contents isn't a page turn either.
+    var sorting by remember { mutableStateOf(false) }
     BackHandler(enabled = showContents) { showContents = false }
 
     val order = vm.bookOrder(pages)
@@ -619,16 +626,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
     confirmDelete?.let { p ->
         ConfirmDeleteDialog("this page", onConfirm = { vm.trashSpreadPage(p.id) }, onDismiss = { confirmDelete = null })
     }
-    chapterEdit?.let { edit ->
-        ChapterDialog(
-            edit,
-            onSave = { name ->
-                if (edit.page == null) { showContents = false; vm.addPage(chapter = name) } else vm.setChapter(edit.page.id, name)
-            },
-            onRemove = { edit.page?.let { vm.setChapter(it.id, null) } },
-            onDismiss = { chapterEdit = null },
-        )
-    }
+    heading?.let { HeadingDialog(vm, it, onDismiss = { heading = null }) }
 
     Column(
         Modifier
@@ -675,7 +673,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                             dx += delta.x
                             dy += delta.y
                             // A photo being dragged around the page isn't a page turn.
-                            if (editors.values.any { it.drag != null }) continue
+                            if (sorting || editors.values.any { it.drag != null }) continue
                             if (!turning && abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) turning = true
                             if (turning) change.consume()
                         }
@@ -693,15 +691,15 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
             Box(Modifier.weight(1f).fillMaxHeight().clip(pageShape).background(paperColor).testTag(TAG_LEFT_PAGE)) {
                 if (showContents) {
                     SpreadContents(
-                        order, ::stateOf, setOfNotNull(left?.id, right?.id), ink, cloth,
-                        onOpen = { index -> showContents = false; vm.turnTo(index) },
+                        vm, outline, pages, ::stateOf, setOfNotNull(left?.id, right?.id), ink, paperColor, cloth, reading,
+                        onOpen = { id -> showContents = false; vm.turnTo(order.indexOfFirst { it.id == id }) },
                         onClose = { showContents = false },
-                        onNewChapter = { chapterEdit = ChapterEdit(null, "") },
-                        onChapter = { p -> chapterEdit = ChapterEdit(p, p.chapter.orEmpty()) },
+                        onHeading = { heading = it },
+                        onSorting = { sorting = it },
                     )
                 } else {
                     SpreadPage(
-                        vm, left, if (left != null) stateOf(left) else null, "left", ink, reading,
+                        vm, left, if (left != null) stateOf(left) else null, "left", ink, reading, outline, pages, ::stateOf, cloth,
                         onEditor = { editors["left"] = it },
                         onDelete = { confirmDelete = it },
                         leading = {
@@ -714,7 +712,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         },
                     )
                 }
-                SpreadToolbar(editors["right"].takeIf { right != null }, visible = formatPinned && !reading && activeSide == "right")
+                SpreadToolbar(editors["right"].takeIf { right != null && !vm.isIndex(right.id) }, visible = formatPinned && !reading && activeSide == "right")
             }
             // The spine: a darker band of cloth with a running stitch down it.
             Box(
@@ -733,7 +731,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
             // Right page.
             Box(Modifier.weight(1f).fillMaxHeight().clip(pageShape).background(paperColor).testTag(TAG_RIGHT_PAGE)) {
                 SpreadPage(
-                    vm, right, if (right != null) stateOf(right) else null, "right", ink, reading,
+                    vm, right, if (right != null) stateOf(right) else null, "right", ink, reading, outline, pages, ::stateOf, cloth,
                     onEditor = { editors["right"] = it },
                     onDelete = { confirmDelete = it },
                     leading = {},
@@ -743,7 +741,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         IconButton(onClick = { vm.setBookView(false) }, modifier = Modifier.testTag(TAG_BOOK_VIEW)) { Icon(Icons.Filled.CloseFullscreen, "Leave book view", tint = LocalContentColor.current) }
                     },
                 )
-                SpreadToolbar(editors["left"].takeIf { left != null && !showContents }, visible = formatPinned && !reading && activeSide == "left")
+                SpreadToolbar(editors["left"].takeIf { left != null && !showContents && !vm.isIndex(left.id) }, visible = formatPinned && !reading && activeSide == "left")
             }
         }
     }
@@ -758,6 +756,10 @@ private fun SpreadPage(
     side: String,
     ink: Color,
     reading: Boolean,
+    outline: List<OutlineEntry>,
+    pages: List<JournalPage>,
+    stateOf: (JournalPage) -> EditorState,
+    cloth: Color,
     onEditor: (DocEditor) -> Unit,
     onDelete: (JournalPage) -> Unit,
     leading: @Composable () -> Unit,
@@ -779,15 +781,30 @@ private fun SpreadPage(
       CompositionLocalProvider(LocalContentColor provides headerInk) {
         PageHeader(headerInk) {
             leading()
-            Text(
-                page?.let { LocalDate.ofEpochDay(it.day).format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")) }.orEmpty(),
-                style = MaterialTheme.typography.labelLarge,
-                fontFamily = FontFamily.Serif,
-                color = headerInk.copy(alpha = 0.75f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp).testTag("spread-date-$side"),
-            )
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(
+                    page?.let { LocalDate.ofEpochDay(it.day).format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")) }.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Serif,
+                    color = headerInk.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("spread-date-$side"),
+                )
+                // The running head: which chapter this is and the page number, like a printed book.
+                val number = page?.let { p -> remember(outline) { BookOutline.numbers(outline) }[p.id] }
+                if (page != null && number != null) {
+                    Text(
+                        listOfNotNull(BookOutline.chapterOf(outline, page.id), "page $number").joinToString("  ·  "),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Serif,
+                        color = headerInk.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("spread-head-$side"),
+                    )
+                }
+            }
             if (page != null && !reading) {
                 IconButton(onClick = { onDelete(page) }, modifier = Modifier.testTag("spread-delete-$side")) { Icon(Icons.Filled.Delete, "Delete page", tint = headerInk) }
             }
@@ -795,7 +812,13 @@ private fun SpreadPage(
         }
       }
         Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
-            if (page != null && state != null) {
+            if (page != null && outline.any { it.page == page.id && it.kind == FrontPage.INDEX.name }) {
+                IndexPage(
+                    outline, pages.associateBy { it.id }, { stateOf(it).title }, headerInk,
+                    if (paper.color.dark) headerInk else lerp(cloth, ink, 0.35f),
+                    onOpen = { id -> vm.turnTo(vm.bookOrder(pages).indexOfFirst { it.id == id }) },
+                )
+            } else if (page != null && state != null) {
                 NoteEditor(
                     note = state,
                     onChange = { content, plain -> vm.spreadDoc(page, content, plain) },
@@ -867,118 +890,49 @@ private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: Do
     }
 }
 
-/** A chapter being named: a new one ([page] null), or the one starting at [page]. */
-private data class ChapterEdit(val page: JournalPage?, val initial: String)
-
-@Composable
-private fun ChapterDialog(edit: ChapterEdit, onSave: (String) -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
-    var name by remember { mutableStateOf(edit.initial) }
-    val existing = edit.page?.chapter != null
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing) "Chapter" else if (edit.page == null) "New chapter" else "Start a chapter here") },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                placeholder = { Text("Chapter name") },
-                modifier = Modifier.fillMaxWidth().testTag(TAG_CHAPTER_NAME),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onDismiss(); onSave(name.trim()) },
-                enabled = name.isNotBlank(),
-                modifier = Modifier.testTag(TAG_CHAPTER_SAVE),
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            Row {
-                if (existing) TextButton(onClick = { onDismiss(); onRemove() }, modifier = Modifier.testTag("chapter-remove")) { Text("Remove chapter") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        },
-    )
-}
-
-/** The book's contents over the left page: page titles only, grouped under their chapters. */
+/** The book's contents over the left page: pages grouped under chapters and sub-headings, to open, add to and rearrange. */
 @Composable
 private fun SpreadContents(
-    order: List<JournalPage>,
+    vm: JournalViewModel,
+    outline: List<OutlineEntry>,
+    pages: List<JournalPage>,
     stateOf: (JournalPage) -> EditorState,
     showing: Set<Long>,
     ink: Color,
+    paper: Color,
     cloth: Color,
-    onOpen: (Int) -> Unit,
+    reading: Boolean,
+    onOpen: (Long) -> Unit,
     onClose: () -> Unit,
-    onNewChapter: () -> Unit,
-    onChapter: (JournalPage) -> Unit,
+    onHeading: (HeadingEdit) -> Unit,
+    onSorting: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().testTag(TAG_CONTENTS)) {
         PageHeader(ink) {
             IconButton(onClick = onClose, modifier = Modifier.testTag("contents-close")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to the pages", tint = ink) }
             Text("Contents", style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Serif, color = ink, modifier = Modifier.weight(1f))
-            TextButton(onClick = onNewChapter, modifier = Modifier.testTag(TAG_NEW_CHAPTER)) {
-                Icon(Icons.Filled.Add, null, tint = ink, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("New chapter", color = ink)
+            if (!reading) {
+                BookAddMenu(
+                    ink,
+                    onPage = { onClose(); vm.addPage() },
+                    onHeading = { sub -> onHeading(HeadingEdit(sub = sub)) },
+                    onFront = { kind -> onClose(); vm.addFront(kind) },
+                )
             }
         }
-        if (order.isEmpty()) {
+        if (outline.isEmpty()) {
             Text("No pages yet", color = ink.copy(alpha = 0.6f), modifier = Modifier.padding(16.dp))
         }
-        LazyColumn(Modifier.weight(1f)) {
-            var inChapter = false
-            order.forEachIndexed { index, p ->
-                if (p.chapter != null) {
-                    inChapter = true
-                    item(key = "chapter-${p.id}") {
-                        Text(
-                            p.chapter,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.SemiBold,
-                            color = lerp(cloth, ink, 0.35f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onChapter(p) }
-                                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
-                                .testTag("chapter-${p.id}"),
-                        )
-                    }
-                }
-                val indent = if (inChapter) 28.dp else 16.dp
-                item(key = p.id) {
-                    val title = stateOf(p).title.ifBlank { "Untitled page" }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(if (p.id in showing) ink.copy(alpha = 0.08f) else Color.Transparent)
-                            .clickable { onOpen(index) }
-                            .padding(start = indent, end = 4.dp)
-                            .testTag("page-${p.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontFamily = FontFamily.Serif,
-                            color = ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(vertical = 12.dp),
-                        )
-                        if (p.chapter == null) {
-                            IconButton(onClick = { onChapter(p) }, modifier = Modifier.testTag("start-chapter-${p.id}")) {
-                                Icon(Icons.Filled.BookmarkAdd, "Start a chapter here", tint = ink.copy(alpha = 0.45f), modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        OutlineList(
+            outline, pages.associateBy { it.id }, { stateOf(it).title }, showing, ink, paper, lerp(cloth, ink, 0.35f),
+            onOpen = onOpen,
+            onHeading = onHeading,
+            onAddPage = { id -> onClose(); vm.addPage(id) },
+            onArrange = vm::arrange,
+            modifier = Modifier.weight(1f),
+            editable = !reading,
+            onSorting = onSorting,
+        )
     }
 }
 
@@ -1008,61 +962,31 @@ private fun SpreadToggle(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 @Composable
 private fun PageList(
+    vm: JournalViewModel,
     book: Journal,
     pages: List<JournalPage>,
+    outline: List<OutlineEntry>,
     selectedId: Long?,
     onOpen: (Long) -> Unit,
     onToday: () -> Unit,
+    /** Adds a fresh page even when today already has one. */
+    onNew: () -> Unit,
     onBack: () -> Unit,
+    onHeading: (HeadingEdit) -> Unit,
     modifier: Modifier,
-    /** Adds a fresh page even when today already has one; null hides the button. */
-    onNew: (() -> Unit)? = null,
-    /** Drawn as a cream paper page (the left page of the book view). */
-    paper: Boolean = false,
+    /** A page was added from here and is opening. */
+    onAdded: () -> Unit = {},
 ) {
     val cloth = coverColor(book.color)
-    if (paper) {
-        // Paper page colours, whatever the app theme.
-        val ink = Color(0xFF1F1B16)
-        MaterialTheme(
-            colorScheme = MaterialTheme.colorScheme.copy(
-                surface = Color(0xFFFBF5E6), surfaceContainerLow = Color(0xFFF5EEDC), onSurface = ink,
-                onSurfaceVariant = ink.copy(alpha = 0.6f), outlineVariant = ink.copy(alpha = 0.2f),
-                secondaryContainer = cloth.copy(alpha = 0.16f), onSecondaryContainer = ink,
-            ),
-        ) { PageListContent(book, pages, selectedId, onOpen, onToday, onNew, onBack, modifier, cloth, insets = false) }
-    } else {
-        PageListContent(book, pages, selectedId, onOpen, onToday, onNew, onBack, modifier, cloth, insets = true)
-    }
-}
-
-@Composable
-private fun PageListContent(
-    book: Journal,
-    pages: List<JournalPage>,
-    selectedId: Long?,
-    onOpen: (Long) -> Unit,
-    onToday: () -> Unit,
-    onNew: (() -> Unit)?,
-    onBack: () -> Unit,
-    modifier: Modifier,
-    cloth: Color,
-    insets: Boolean,
-) {
     val cs = MaterialTheme.colorScheme
-    Column(modifier.background(cs.surfaceContainerLow).then(if (insets) Modifier.safeDrawingPadding() else Modifier).testTag(TAG_PAGE_LIST)) {
-        // The book's inside cover: its colour, title and the page count. In the book view it's
-        // printed on the page itself.
-        val headInk = if (insets) Color.White else cs.onSurface
+    Column(modifier.background(cs.surfaceContainerLow).safeDrawingPadding().testTag(TAG_PAGE_LIST)) {
+        // The book's inside cover: its colour, title and the page count.
+        val headInk = Color.White
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(
-                    if (insets) Modifier
-                        .background(cloth)
-                        .drawBehind { drawHomePattern(COVER_PATTERNS[book.pattern.mod(COVER_PATTERNS.size)], Color.White.copy(alpha = 0.14f), 22.dp.toPx()) }
-                    else Modifier
-                )
+                .background(cloth)
+                .drawBehind { drawHomePattern(COVER_PATTERNS[book.pattern.mod(COVER_PATTERNS.size)], Color.White.copy(alpha = 0.14f), 22.dp.toPx()) }
                 .padding(horizontal = 4.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1073,6 +997,12 @@ private fun PageListContent(
                 Text(book.title.ifBlank { "Journal" }, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif, color = headInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (pages.size == 1) "1 page" else "${pages.size} pages", style = MaterialTheme.typography.labelMedium, color = headInk.copy(alpha = 0.7f))
             }
+            BookAddMenu(
+                headInk,
+                onPage = { onAdded(); vm.addPage(single = true) },
+                onHeading = { sub -> onHeading(HeadingEdit(sub = sub)) },
+                onFront = { kind -> onAdded(); vm.addFront(kind, single = true) },
+            )
         }
         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(
@@ -1083,50 +1013,31 @@ private fun PageListContent(
                 Spacer(Modifier.width(8.dp))
                 Text("Today's page")
             }
-            if (onNew != null) {
-                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).testTag(TAG_LIST_NEW_PAGE)) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("New page")
-                }
+            FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).testTag(TAG_LIST_NEW_PAGE)) {
+                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("New page")
             }
         }
-        LazyColumn(Modifier.weight(1f)) {
-            items(pages, key = { it.id }) { p ->
-                val selected = p.id == selectedId
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (selected) cs.secondaryContainer else Color.Transparent)
-                        .clickable { onOpen(p.id) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("page-${p.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DateStamp(LocalDate.ofEpochDay(p.day), cloth)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            p.title.ifBlank { LocalDate.ofEpochDay(p.day).format(DateTimeFormatter.ofPattern("EEEE")) },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (p.body.isNotBlank()) {
-                            Text(p.body.lineSequence().first(), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
-            }
-        }
+        OutlineList(
+            outline, pages.associateBy { it.id }, { it.title }, setOfNotNull(selectedId), cs.onSurface, cs.surfaceContainerLow, readable(cloth, cs.onSurface),
+            onOpen = onOpen,
+            onHeading = onHeading,
+            onAddPage = { id -> onAdded(); vm.addPage(id, single = true) },
+            onArrange = vm::arrange,
+            modifier = Modifier.weight(1f),
+            stamp = cloth,
+            dates = true,
+        )
     }
 }
 
+/** The cover's colour pulled towards the text colour, so headings in it read in light and dark. */
+private fun readable(cloth: Color, ink: Color) = lerp(cloth, ink, 0.45f)
+
 /** A little calendar-page stamp: month over day number. */
 @Composable
-private fun DateStamp(date: LocalDate, color: Color) {
+internal fun DateStamp(date: LocalDate, color: Color) {
     Column(
         Modifier
             .width(44.dp)
@@ -1174,6 +1085,9 @@ private fun PageEditor(
     readOnly: Boolean = false,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
+    val outline by vm.outline.collectAsStateWithLifecycle()
+    val pages by vm.pages.collectAsStateWithLifecycle()
+    val isIndex = outline.any { it.page == page.id && it.kind == FrontPage.INDEX.name }
     if (confirmDelete) ConfirmDeleteDialog("this page", onConfirm = vm::trashOpenPage, onDismiss = { confirmDelete = false })
     val actions: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1192,7 +1106,12 @@ private fun PageEditor(
                 actions = { actions() },
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+        if (isIndex) {
+            // The index writes itself, so there's no formatting bar; its actions still need a home.
+            if (wide) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { nav(); Spacer(Modifier.weight(1f)); if (showActions) actions() }
+            val cs = MaterialTheme.colorScheme
+            IndexPage(outline, pages.associateBy { it.id }, { it.title }, cs.onSurface, readable(coverColor(book.color), cs.onSurface), onOpen = vm::openPage)
+        } else Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
             NoteEditor(
                 note = page,
                 onChange = vm::onDocChange,

@@ -7,6 +7,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 
 /** A journal (book) on the shelf. */
 @Entity(tableName = "journals")
@@ -22,6 +23,8 @@ data class Journal(
     val deletedAt: Long? = null,
     /** The book's page paper (a [com.boro.notes.notes.Paper] as JSON); null is the journal default, ruled cream. */
     val paper: String? = null,
+    /** Page order, chapters and front pages (see [BookOutline]); null is by date, the old way. */
+    val outline: String? = null,
 )
 
 /** A dated page in a journal. Formatted like a note (see [com.boro.notes.notes.NoteDoc]). */
@@ -37,7 +40,7 @@ data class JournalPage(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = createdAt,
     val deletedAt: Long? = null,
-    /** Set when a chapter starts at this page: the chapter's name. It runs until the next one starts. */
+    /** Older books only: a chapter starts at this page. Read until the book gets a [Journal.outline]. */
     val chapter: String? = null,
 )
 
@@ -55,8 +58,18 @@ interface JournalDao {
     @Insert
     suspend fun insertJournal(journal: Journal): Long
 
-    @Update
-    suspend fun updateJournal(journal: Journal)
+    @Query("SELECT outline FROM journals WHERE id = :id")
+    fun observeOutline(id: Long): Flow<String?>
+
+    // Single columns, so saving a page, the cover and the outline at once never undo each other.
+    @Query("UPDATE journals SET title = :title, color = :color, pattern = :pattern, paper = :paper, updatedAt = :at WHERE id = :id")
+    suspend fun updateCover(id: Long, title: String, color: Int, pattern: Int, paper: String?, at: Long)
+
+    @Query("UPDATE journals SET outline = :outline, updatedAt = :at WHERE id = :id")
+    suspend fun setOutline(id: Long, outline: String, at: Long)
+
+    @Query("UPDATE journals SET updatedAt = :at WHERE id = :id")
+    suspend fun touchJournal(id: Long, at: Long)
 
     @Query("UPDATE journals SET deletedAt = :at WHERE id = :id")
     suspend fun setJournalDeleted(id: Long, at: Long?)
@@ -88,9 +101,6 @@ interface JournalDao {
     @Query("DELETE FROM journal_pages WHERE id = :id")
     suspend fun deletePage(id: Long)
 
-    @Query("UPDATE journal_pages SET chapter = :chapter WHERE id = :id")
-    suspend fun setChapter(id: Long, chapter: String?)
-
     @Query("SELECT id FROM journals WHERE deletedAt IS NOT NULL AND deletedAt < :before")
     suspend fun expiredJournals(before: Long): List<Long>
 
@@ -102,15 +112,17 @@ interface JournalRepository {
     fun observeJournals(): Flow<List<Journal>>
     suspend fun getJournal(id: Long): Journal?
     suspend fun createJournal(title: String, color: Int, pattern: Int): Long
+    /** Saves the title, cover and page paper (the outline has its own [setOutline]). */
     suspend fun updateJournal(journal: Journal)
+    /** The book's pages, last page first. */
     fun observePages(journalId: Long): Flow<List<JournalPage>>
+    /** Saves how the book is put together (a [BookOutline] as JSON). */
+    suspend fun setOutline(journalId: Long, outline: String)
     suspend fun getPage(id: Long): JournalPage?
     suspend fun createPage(journalId: Long, day: Long): Long
     suspend fun savePage(id: Long, title: String, body: String, content: String?)
     /** Deletes a page for good (blank pages). */
     suspend fun deletePage(id: Long)
-    /** Starts a chapter called [chapter] at this page, or (null) ends that chapter there. */
-    suspend fun setChapter(id: Long, chapter: String?)
 
     suspend fun trashJournal(id: Long)
     suspend fun restoreJournal(id: Long)
@@ -128,22 +140,23 @@ class RoomJournalRepository(private val dao: JournalDao) : JournalRepository {
     override suspend fun getJournal(id: Long) = dao.getJournal(id)
     override suspend fun createJournal(title: String, color: Int, pattern: Int) =
         dao.insertJournal(Journal(title = title, color = color, pattern = pattern))
-    override suspend fun updateJournal(journal: Journal) = dao.updateJournal(journal.copy(updatedAt = now()))
-    override fun observePages(journalId: Long) = dao.observePages(journalId)
+    override suspend fun updateJournal(journal: Journal) = dao.updateCover(journal.id, journal.title, journal.color, journal.pattern, journal.paper, now())
+    override fun observePages(journalId: Long): Flow<List<JournalPage>> =
+        combine(dao.observePages(journalId), dao.observeOutline(journalId)) { pages, outline -> BookOutline.ordered(outline, pages).reversed() }
+    override suspend fun setOutline(journalId: Long, outline: String) = dao.setOutline(journalId, outline, now())
     override suspend fun getPage(id: Long) = dao.getPage(id)
     override suspend fun createPage(journalId: Long, day: Long): Long {
         val id = dao.insertPage(JournalPage(journalId = journalId, day = day))
-        dao.getJournal(journalId)?.let { dao.updateJournal(it.copy(updatedAt = now())) }
+        dao.touchJournal(journalId, now())
         return id
     }
     override suspend fun savePage(id: Long, title: String, body: String, content: String?) {
         val p = dao.getPage(id) ?: return
         if (p.title == title && p.body == body && p.content == content) return
         dao.updatePage(p.copy(title = title, body = body, content = content, updatedAt = now()))
-        dao.getJournal(p.journalId)?.let { dao.updateJournal(it.copy(updatedAt = now())) }
+        dao.touchJournal(p.journalId, now())
     }
     override suspend fun deletePage(id: Long) = dao.deletePage(id)
-    override suspend fun setChapter(id: Long, chapter: String?) = dao.setChapter(id, chapter)
 
     override suspend fun trashJournal(id: Long) = dao.setJournalDeleted(id, now())
     override suspend fun restoreJournal(id: Long) = dao.setJournalDeleted(id, null)

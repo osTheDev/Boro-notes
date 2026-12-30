@@ -1,5 +1,8 @@
 package com.boro.notes
 
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -647,7 +650,54 @@ class InnerJournalLayoutTest {
         rule.onNodeWithTag(com.boro.notes.ui.TAG_CHAPTER_NAME).performTextReplacement("Autumn")
         rule.onNodeWithTag(com.boro.notes.ui.TAG_CHAPTER_SAVE).performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("chapter-${second.id}").assertIsDisplayed()
+        rule.onNodeWithTag("heading-1").assertIsDisplayed()
+
+        // Dragging a page's grip moves it: the first page goes under the new chapter.
+        val first = journals.pages.value.minBy { it.id }
+        rule.onNodeWithTag("drag-page-${first.id}").performTouchInput {
+            down(center)
+            repeat(12) { moveBy(Offset(0f, 20.dp.toPx()), delayMillis = 32) }
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(listOf("heading-1", "page-${second.id}", "page-${first.id}"), vm.outline.value.map { it.key }.take(3))
+        // Dragging a chapter past the page above it takes its pages along.
+        vm.arrange(listOf("page-${first.id}", "heading-1", "page-${second.id}"))
+        rule.waitForIdle()
+        vm.addHeading("Winter", sub = false)
+        rule.waitForIdle()
+        val rows = rule.onNodeWithTag(com.boro.notes.ui.TAG_OUTLINE)
+        val grip = rule.onNodeWithTag("drag-heading-2").fetchSemanticsNode().boundsInRoot.center - rows.fetchSemanticsNode().boundsInRoot.topLeft
+        rows.performTouchInput { down(grip) }
+        listOf(30, 60, 90, 120).forEach { up ->
+            rows.performTouchInput { moveTo(grip - Offset(0f, up.dp.toPx())) }
+            rule.waitForIdle() // lets the rows make way
+        }
+        rows.performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(listOf("page-${first.id}", "heading-2", "heading-1", "page-${second.id}"), vm.outline.value.map { it.key }.take(4))
+        vm.removeHeading(2)
+        rule.waitForIdle()
+        // And back again, so the rest of the book is as it was.
+        vm.arrange(listOf("page-${first.id}", "heading-1", "page-${second.id}"))
+        rule.waitForIdle()
+
+        // An index page lists the chapter; tapping it there turns to it.
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_BOOK_ADD).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("add-index").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_INDEX_PAGE).assertIsDisplayed()
+        rule.onNodeWithTag("index-heading-1").performClick()
+        rule.waitForIdle()
+        assertEquals(2, vm.spreadStart())
+        vm.trashSpreadPage(vm.bookOrder().first().id)
+        rule.waitForIdle()
+        kotlinx.coroutines.runBlocking { journals.pages.value.filter { it.deletedAt != null }.forEach { journals.deletePage(it.id) } }
+        vm.turnTo(0)
+        rule.waitForIdle()
+        rule.onNodeWithTag("spread-contents").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("contents-close").performClick()
         rule.waitForIdle()
 
