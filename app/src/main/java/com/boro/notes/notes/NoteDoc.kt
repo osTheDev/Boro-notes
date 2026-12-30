@@ -175,6 +175,68 @@ data class NoteDoc(val blocks: List<Block>, val paper: Paper = Paper()) {
         return if (moved.map { it.id } == blocks.map { it.id }) this else copy(blocks = moved).normalized()
     }
 
+    /** Takes a photo, table... out for good, closing up the text it sat between. */
+    fun delete(id: String): NoteDoc {
+        val i = indexOf(id)
+        if (i < 0) return this
+        val above = blocks.getOrNull(i - 1)
+        val below = blocks.getOrNull(i + 1)
+        if (above !is TextBlock || below !is TextBlock || above.kind != below.kind) return remove(id)
+        return copy(blocks = blocks.take(i - 1) + above.joinedWith(below) + blocks.drop(i + 2)).normalized()
+    }
+
+    /**
+     * Gives lines [first]..[last] of the text [id] another style, leaving its other lines as they
+     * are: they become texts of their own, and the restyled lines join a text of the same style
+     * they touch. The restyled lines keep the id, so the cursor can stay in them. Returns the
+     * document and which line of that text [first] is now; null when there's nothing to change.
+     */
+    fun restyle(id: String, first: Int, last: Int, kind: TextKind): Pair<NoteDoc, Int>? {
+        val i = indexOf(id)
+        val text = blocks.getOrNull(i) as? TextBlock ?: return null
+        if (text.kind == kind) return null
+        val lines = text.linesOrBlank()
+        val from = first.coerceIn(0, lines.lastIndex)
+        val to = last.coerceIn(from, lines.lastIndex)
+        val picked = lines.subList(from, to + 1)
+        val same = { b: Block -> b is TextBlock && b.kind == kind }
+        // A blank line isn't put at the end of a text: blanks there aren't kept when the note is saved.
+        val above = if (from > 0 || picked.all { it.blank }) emptyList() else blocks.take(i).takeLastWhile(same)
+        val below = if (to < lines.lastIndex) emptyList() else blocks.drop(i + 1).takeWhile(same)
+        fun List<Block>.allLines() = flatMap { (it as TextBlock).linesOrBlank() }
+        val joined = above.allLines() + picked + below.allLines()
+        val keep = (joined.indexOfLast { !it.blank } + 1).coerceAtLeast(1)
+        val styled = TextBlock(id, htmlOf(joined.take(keep)), kind)
+        return copy(
+            blocks = blocks.take(i - above.size) + pieces(lines.take(from), text.kind) + styled +
+                pieces(joined.drop(keep), kind) + pieces(lines.drop(to + 1), text.kind) + blocks.drop(i + 1 + below.size),
+        ).normalized() to above.allLines().size
+    }
+
+    /**
+     * Joins the text [id] onto the text right above it, taking that one's style but keeping its own
+     * id. Returns the document and the line it now starts on; null when there's no text above.
+     */
+    fun joinUp(id: String): Pair<NoteDoc, Int>? {
+        val i = indexOf(id)
+        val text = blocks.getOrNull(i) as? TextBlock ?: return null
+        val above = blocks.getOrNull(i - 1) as? TextBlock ?: return null
+        val top = above.lines()
+        val joined = if (top.all { it.blank }) text else TextBlock(id, htmlOf(top + text.linesOrBlank()), above.kind)
+        return copy(blocks = blocks.take(i - 1) + joined + blocks.drop(i + 1)) to (if (joined === text) 0 else top.size)
+    }
+
+    /** [lines] as texts of their own, each blank line at the end in its own text so it's kept. */
+    private fun pieces(lines: List<HtmlLine>, kind: TextKind): List<TextBlock> {
+        val keep = lines.indexOfLast { !it.blank } + 1
+        val words = if (keep > 0) listOf(TextBlock(newId(), htmlOf(lines.take(keep)), kind)) else emptyList()
+        return words + List(lines.size - keep) { TextBlock(newId(), kind = kind) }
+    }
+
+    private fun htmlOf(lines: List<HtmlLine>) = if (lines.size == 1 && lines[0].blank) "" else HtmlLines.join(lines)
+
+    private fun TextBlock.linesOrBlank() = lines().ifEmpty { listOf(HtmlLine("<br>")) }
+
     /** Moves a block up or down by one step: past one line of text, or past one whole other block. */
     fun step(id: String, down: Boolean): NoteDoc {
         val i = indexOf(id)
@@ -220,7 +282,7 @@ data class NoteDoc(val blocks: List<Block>, val paper: Paper = Paper()) {
 
     /** A new id, because the editor keeps the live text of each block by its id. */
     private fun TextBlock.piece(lines: List<HtmlLine>) =
-        TextBlock(newId(), if (lines.size == 1 && lines[0].blank) "" else HtmlLines.join(lines), kind)
+        TextBlock(newId(), htmlOf(lines), kind)
 
     private fun TextBlock.joinedWith(below: TextBlock): TextBlock {
         val a = lines()
@@ -293,12 +355,65 @@ data class DividerBlock(override val id: String) : Block
 /** A photo stored in the app's files ([file] is its name in the images folder). [width] is the share of the page width. */
 @Serializable
 @SerialName("image")
-data class ImageBlock(override val id: String, val file: String, val caption: String = "", val width: Float = 1f) : Block {
+data class ImageBlock(
+    override val id: String,
+    val file: String,
+    val caption: String = "",
+    val width: Float = 1f,
+    /** The part that shows; null = all of it. The stored photo is never cut, so a crop can be undone. */
+    val crop: PhotoCrop? = null,
+) : Block {
     /** Small enough that two fit next to each other. */
     val small get() = width <= SMALL
 
+    /** This photo shown from [file], a copy of it turned a quarter clockwise. */
+    fun turned(file: String) = copy(file = file, crop = crop?.turned())
+
     companion object {
         const val SMALL = 0.4f
+        const val MIN = 0.3f
+        private val STOPS = listOf(SMALL, 0.6f, 1f)
+
+        /** A width dragged to [w]: kept on the page, and pulled onto Small, Half or Full when near. */
+        fun snapWidth(w: Float): Float = STOPS.firstOrNull { kotlin.math.abs(it - w) < 0.03f } ?: w.coerceIn(MIN, 1f)
+    }
+}
+
+/** The part of a photo that shows, as fractions of its width and height. */
+@Serializable
+data class PhotoCrop(val l: Float = 0f, val t: Float = 0f, val r: Float = 1f, val b: Float = 1f) {
+    val whole get() = l <= 0f && t <= 0f && r >= 1f && b >= 1f
+
+    /** The same part once the photo is turned a quarter clockwise. */
+    fun turned() = PhotoCrop(1f - b, l, 1f - t, r)
+
+    /** Drags corner 0..3 (clockwise from the top left), or the whole frame (4), by fractions of the photo. */
+    fun drag(handle: Int, dx: Float, dy: Float): PhotoCrop {
+        if (handle == 4) {
+            val x = dx.coerceIn(-l, maxOf(-l, 1f - r))
+            val y = dy.coerceIn(-t, maxOf(-t, 1f - b))
+            return PhotoCrop(l + x, t + y, r + x, b + y)
+        }
+        val left = handle == 0 || handle == 3
+        val top = handle == 0 || handle == 1
+        return PhotoCrop(
+            if (left) (l + dx).coerceIn(0f, r - MIN) else l,
+            if (top) (t + dy).coerceIn(0f, b - MIN) else t,
+            if (left) r else (r + dx).coerceIn(l + MIN, 1f),
+            if (top) b else (b + dy).coerceIn(t + MIN, 1f),
+        )
+    }
+
+    companion object {
+        /** The smallest share of the photo a crop can keep each way. */
+        const val MIN = 0.08f
+
+        /** The biggest middle part of shape [ratio] (width / height) in a photo of shape [photo]. */
+        fun shaped(ratio: Float, photo: Float): PhotoCrop {
+            val w = (ratio / photo).coerceAtMost(1f)
+            val h = (photo / ratio).coerceAtMost(1f)
+            return PhotoCrop((1 - w) / 2, (1 - h) / 2, (1 + w) / 2, (1 + h) / 2)
+        }
     }
 }
 

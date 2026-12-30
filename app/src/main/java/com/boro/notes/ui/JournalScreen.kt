@@ -76,6 +76,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.LocalContentColor
@@ -589,6 +590,17 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
     var activeSide by remember { mutableStateOf("left") }
     val focusedSide = listOf("left", "right").firstOrNull { editors[it]?.focused != null }
     if (focusedSide != null && focusedSide != activeSide) SideEffect { activeSide = focusedSide }
+    // The bar's look, for every book: paper or dark, both dyed to match the cover.
+    val lookPrefs = androidx.compose.ui.platform.LocalContext.current.let { c -> remember { c.getSharedPreferences("look", android.content.Context.MODE_PRIVATE) } }
+    var darkBar by remember { mutableStateOf(lookPrefs.getBoolean("journalBarDark", false)) }
+    fun setDarkBar(on: Boolean) { darkBar = on; lookPrefs.edit().putBoolean("journalBarDark", on).apply() }
+    // A tap anywhere on a page makes it the one being worked on: the bar crosses to the other one.
+    // The page left behind lets go of what was selected, or it would hold on to the bar.
+    fun workOn(side: String) {
+        if (side == activeSide) return
+        editors[activeSide]?.focused = null
+        activeSide = side
+    }
     var heading by remember { mutableStateOf<HeadingEdit?>(null) }
     val outline by vm.outline.collectAsStateWithLifecycle()
     // A row being dragged in the contents isn't a page turn either.
@@ -672,8 +684,8 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                             val delta = change.position - change.previousPosition
                             dx += delta.x
                             dy += delta.y
-                            // A photo being dragged around the page isn't a page turn.
-                            if (sorting || editors.values.any { it.drag != null }) continue
+                            // A photo being dragged or resized isn't a page turn.
+                            if (sorting || editors.values.any { it.handling }) continue
                             if (!turning && abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) turning = true
                             if (turning) change.consume()
                         }
@@ -700,6 +712,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                 } else {
                     SpreadPage(
                         vm, left, if (left != null) stateOf(left) else null, "left", ink, reading, outline, pages, ::stateOf, cloth,
+                        onTap = { workOn("left") },
                         onEditor = { editors["left"] = it },
                         onDelete = { confirmDelete = it },
                         leading = {
@@ -712,7 +725,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         },
                     )
                 }
-                SpreadToolbar(editors["right"].takeIf { right != null && !vm.isIndex(right.id) }, visible = formatPinned && !reading && activeSide == "right")
+                SpreadToolbar(editors["right"].takeIf { right != null && !vm.isIndex(right.id) }, over = editors["left"], cloth = cloth, dark = darkBar, onDark = ::setDarkBar, visible = formatPinned && !reading && activeSide == "right")
             }
             // The spine: a darker band of cloth with a running stitch down it.
             Box(
@@ -732,6 +745,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
             Box(Modifier.weight(1f).fillMaxHeight().clip(pageShape).background(paperColor).testTag(TAG_RIGHT_PAGE)) {
                 SpreadPage(
                     vm, right, if (right != null) stateOf(right) else null, "right", ink, reading, outline, pages, ::stateOf, cloth,
+                    onTap = { workOn("right") },
                     onEditor = { editors["right"] = it },
                     onDelete = { confirmDelete = it },
                     leading = {},
@@ -741,7 +755,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                         IconButton(onClick = { vm.setBookView(false) }, modifier = Modifier.testTag(TAG_BOOK_VIEW)) { Icon(Icons.Filled.CloseFullscreen, "Leave book view", tint = LocalContentColor.current) }
                     },
                 )
-                SpreadToolbar(editors["left"].takeIf { left != null && !showContents && !vm.isIndex(left.id) }, visible = formatPinned && !reading && activeSide == "left")
+                SpreadToolbar(editors["left"].takeIf { left != null && !showContents && !vm.isIndex(left.id) }, over = editors["right"], cloth = cloth, dark = darkBar, onDark = ::setDarkBar, visible = formatPinned && !reading && activeSide == "left")
             }
         }
     }
@@ -760,6 +774,7 @@ private fun SpreadPage(
     pages: List<JournalPage>,
     stateOf: (JournalPage) -> EditorState,
     cloth: Color,
+    onTap: () -> Unit,
     onEditor: (DocEditor) -> Unit,
     onDelete: (JournalPage) -> Unit,
     leading: @Composable () -> Unit,
@@ -811,7 +826,22 @@ private fun SpreadPage(
             trailing()
         }
       }
-        Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+        val tapped by rememberUpdatedState(onTap)
+        Box(
+            Modifier.weight(1f).fillMaxWidth().imePadding()
+                // Seen on the way down, before the words or a photo take the tap. Scrolls and page
+                // turns aren't taps.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            if (!change.pressed) { tapped(); break }
+                        }
+                    }
+                },
+        ) {
             if (page != null && outline.any { it.page == page.id && it.kind == FrontPage.INDEX.name }) {
                 IndexPage(
                     outline, pages.associateBy { it.id }, { stateOf(it).title }, headerInk,
@@ -869,7 +899,7 @@ private fun SpreadPage(
  * under the header of the facing page so it never covers the words being typed.
  */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: DocEditor?, visible: Boolean) {
+private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: DocEditor?, /** The page it lies on, which shows through it. */ over: DocEditor?, cloth: Color, dark: Boolean, onDark: (Boolean) -> Unit, visible: Boolean) {
     AnimatedVisibility(
         visible = visible && editor != null,
         modifier = Modifier.align(Alignment.TopCenter).padding(start = 8.dp, end = 8.dp, top = 52.dp),
@@ -880,12 +910,22 @@ private fun androidx.compose.foundation.layout.BoxScope.SpreadToolbar(editor: Do
         var shown by remember { mutableStateOf(editor) }
         if (editor != null) shown = editor
         shown?.let { ed ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = 6.dp,
-                tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth().testTag(TAG_SPREAD_TOOLBAR),
-            ) { FormattingBar(ed, atTop = true, block = true) }
+            SeeThroughTheme(over?.doc?.paper ?: ed.doc.paper, cloth, dark) {
+                val cs = MaterialTheme.colorScheme
+                // No shadow: it would show through as a dark smudge.
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cs.surface.copy(alpha = 0.82f),
+                    contentColor = cs.onSurface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, cs.onSurface.copy(alpha = 0.18f)),
+                    modifier = Modifier.fillMaxWidth().testTag(TAG_SPREAD_TOOLBAR),
+                ) {
+                    FormattingBar(ed, atTop = true, block = true, pageExtras = {
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        PopupSection("Toolbar") { ChoiceChips(listOf("Paper", "Dark"), if (dark) 1 else 0, "bar-look") { onDark(it == 1) } }
+                    })
+                }
+            }
         }
     }
 }
