@@ -51,6 +51,28 @@ class IdeasViewModelTest {
     }
 
     @Test
+    fun paintingIsKeptOnlyOncePaintedOn() = runTest(dispatcher) {
+        vm.createPaint(720, 960)
+        advanceUntilIdle()
+        val pad = vm.open.value!!.pad
+        assertEquals(720, pad.paint!!.w)
+        assertEquals(960f / 720f, pad.padH, 0.001f)
+        assertTrue(pad.paint!!.file.endsWith(".png"))
+        vm.close()
+        advanceUntilIdle()
+        assertTrue("an untouched painting isn't kept", repo.ideas.value.isEmpty())
+
+        vm.createPaint()
+        advanceUntilIdle()
+        vm.paintTouched()
+        vm.close()
+        advanceUntilIdle()
+        val saved = StudioJson.pad(repo.ideas.value.single().content)
+        assertEquals(1, saved.paint!!.rev)
+        assertFalse(saved.isEmpty)
+    }
+
+    @Test
     fun strokesSaveAndUndo() = runTest(dispatcher) {
         vm.create(IdeaKind.SKETCH)
         advanceUntilIdle()

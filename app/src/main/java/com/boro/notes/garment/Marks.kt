@@ -16,7 +16,7 @@ import kotlin.math.cos
  */
 
 @Serializable
-enum class MarkStyle(val label: String) { STITCH("Stitch"), DOTS("Dots"), LINE("Line") }
+enum class MarkStyle(val label: String) { STITCH("Stitch"), DOTS("Dots"), LINE("Line"), ZIP("Zip") }
 
 @Serializable
 data class Mark(

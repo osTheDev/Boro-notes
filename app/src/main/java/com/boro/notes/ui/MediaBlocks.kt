@@ -18,6 +18,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +42,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
@@ -50,14 +62,17 @@ import androidx.compose.ui.unit.dp
 import com.boro.notes.notes.DrawingBlock
 import com.boro.notes.notes.ImageBlock
 import com.boro.notes.notes.InkStroke
+import com.boro.notes.notes.PhotoCrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 const val TAG_NOTE_IMAGE = "noteImage"
 const val TAG_NOTE_DRAWING = "noteDrawing"
+const val TAG_IMAGE_RESIZE = "imageResize"
 
 /** Ink colours for drawings: graphite, indigo, rust, sage, ochre, plum, red, white. */
 val INK_COLORS = listOf(
@@ -132,21 +147,82 @@ internal fun loadImage(context: Context, name: String): ImageBitmap? = runCatchi
     BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }.getOrNull()
 
-/** A photo with a caption. Tap it to select (resize, move, delete from the tools row). */
+/** A stored photo cut down to [crop] (null = all of it). */
+internal fun loadPhoto(context: Context, name: String, crop: PhotoCrop?): ImageBitmap? {
+    val whole = loadImage(context, name) ?: return null
+    if (crop == null || crop.whole) return whole
+    return runCatching {
+        val b = whole.asAndroidBitmap()
+        val x = (crop.l * b.width).roundToInt().coerceIn(0, b.width - 1)
+        val y = (crop.t * b.height).roundToInt().coerceIn(0, b.height - 1)
+        val w = ((crop.r - crop.l) * b.width).roundToInt().coerceIn(1, b.width - x)
+        val h = ((crop.b - crop.t) * b.height).roundToInt().coerceIn(1, b.height - y)
+        Bitmap.createBitmap(b, x, y, w, h).asImageBitmap()
+    }.getOrDefault(whole)
+}
+
+/**
+ * The dot on a selected photo's corner: drag it to resize. Photos sit in the middle of the page, so
+ * the width changes by twice what the finger moves and the corner stays under it.
+ */
 @Composable
-internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
+private fun ResizeHandle(editor: DocEditor, width: Float, onWidth: (Float) -> Unit, onDone: () -> Unit, modifier: Modifier) {
+    val now by rememberUpdatedState(width)
+    val change by rememberUpdatedState(onWidth)
+    val done by rememberUpdatedState(onDone)
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .size(48.dp)
+            .pointerInput(editor) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    editor.sizing = true
+                    try {
+                        var w = now
+                        val page = (editor.pageWidthDp * density).coerceAtLeast(1f)
+                        drag(down.id) { c ->
+                            w += 2 * c.positionChange().x / page
+                            c.consume()
+                            change(ImageBlock.snapWidth(w))
+                        }
+                        done()
+                    } finally {
+                        editor.sizing = false
+                    }
+                }
+            }
+            .semantics { contentDescription = "Drag to resize" }
+            .testTag(TAG_IMAGE_RESIZE),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(24.dp).background(cs.primary, CircleShape).border(2.dp, Color.White, CircleShape))
+    }
+}
+
+/** A photo with a caption. Tap it to select (its tools show, and a corner to resize it by); hold and drag to move it. */
+@Composable
+internal fun ImageBlockView(editor: DocEditor, block: ImageBlock, /** Next to another small photo: its place is already photo-sized. */ paired: Boolean = false) {
     val context = LocalContext.current
-    var bitmap by remember(block.file) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(block.file) { bitmap = withContext(Dispatchers.IO) { loadImage(context, block.file) } }
+    // Not cleared when the photo is turned or cropped: the old picture shows until the new one is ready.
+    var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(block.file, block.crop) { bitmap = withContext(Dispatchers.IO) { loadPhoto(context, block.file, block.crop) } }
+    val focus = LocalFocusManager.current
+    // The width while its corner is dragged; saved when the finger lifts.
+    var width by remember(block.width) { mutableStateOf(block.width) }
     val selected = editor.focused == block.id
     val cs = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().testTag(TAG_NOTE_IMAGE), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
+        Box(Modifier.fillMaxWidth(if (paired) 1f else width.coerceIn(ImageBlock.MIN, 1f))) {
+          Box(
             Modifier
-                .fillMaxWidth(block.width.coerceIn(0.3f, 1f))
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .border(if (selected) 3.dp else 0.dp, if (selected) cs.primary else Color.Transparent, RoundedCornerShape(12.dp))
-                .clickable(enabled = !editor.readOnly) { editor.focused = block.id },
+                // Letting go of the text shuts the keyboard, and lets a tap on the words take over again.
+                .clickable(enabled = !editor.readOnly) { focus.clearFocus(); editor.focused = block.id }
+                .dragToMove(editor, block.id) { bitmap },
         ) {
             val b = bitmap
             if (b != null) {
@@ -156,6 +232,14 @@ internal fun ImageBlockView(editor: DocEditor, block: ImageBlock) {
                     Text("Photo", color = cs.onSurfaceVariant)
                 }
             }
+          }
+          // Two side by side share the row evenly: those change size from the tools.
+          if (selected && !paired && !editor.readOnly) ResizeHandle(
+              editor, width,
+              onWidth = { width = it },
+              onDone = { editor.latest(block).let { if (it.width != width) editor.update(editor.doc.replace(it.copy(width = width))) } },
+              modifier = Modifier.align(Alignment.BottomEnd),
+          )
         }
         Caption(editor, block.id, block.caption) { editor.update(editor.doc.replace(editor.latest(block).copy(caption = it))) }
     }
@@ -181,19 +265,24 @@ private fun Caption(editor: DocEditor, id: String, value: String, onChange: (Str
                 inner()
             }
         },
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).liftAboveKeyboard().onFocusChanged { typing = it.isFocused },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).liftAboveKeyboard().onFocusChanged {
+            typing = it.isFocused
+            // Writing the caption shows the photo's tools, not those of the text typed in before.
+            if (it.isFocused && !editor.readOnly) editor.focused = id
+        },
     )
 }
 
 /**
  * A placed drawing. It's locked so scrolling over it never draws: tap to select it, then
- * Edit drawing (or tap it again) opens the paint overlay.
+ * Edit drawing (or tap it again) opens the paint overlay. Hold and drag moves it.
  */
 @Composable
 internal fun DrawingBlockView(editor: DocEditor, block: DrawingBlock) {
     val cs = MaterialTheme.colorScheme
     val selected = editor.focused == block.id
     val clear = block.paper == 0L
+    val focus = LocalFocusManager.current
     Column(Modifier.fillMaxWidth()) {
         InkCanvas(
             block,
@@ -207,8 +296,10 @@ internal fun DrawingBlockView(editor: DocEditor, block: DrawingBlock) {
                     RoundedCornerShape(12.dp),
                 )
                 .clickable(enabled = !editor.readOnly) {
+                    focus.clearFocus()
                     if (selected) { editor.eraser = false; editor.sketching = editor.latest(block) } else editor.focused = block.id
                 }
+                .dragToMove(editor, block.id)
                 .testTag(TAG_NOTE_DRAWING),
         )
         Caption(editor, block.id, block.caption) { editor.update(editor.doc.replace(editor.latest(block).copy(caption = it))) }

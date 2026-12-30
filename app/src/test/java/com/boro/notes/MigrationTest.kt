@@ -231,8 +231,8 @@ class MigrationTest {
             val page = journals.observePages(1).first().single()
             assertEquals("Moss walk", page.title)
             assertEquals(null, page.chapter)
-            journals.setChapter(page.id, "Spring")
-            assertEquals("Spring", journals.getPage(page.id)?.chapter)
+            // v10: the book's outline (page order and chapters), unset until it's first changed.
+            assertEquals(null, journals.getJournal(1)?.outline)
             // v7: a book-wide page paper, unset (journal default) on existing books.
             val book = journals.getJournal(1)!!
             assertEquals(null, book.paper)
@@ -252,6 +252,47 @@ class MigrationTest {
             val ideas = com.boro.notes.data.RoomIdeaRepository(database.ideaDao())
             ideas.create(com.boro.notes.data.Idea(title = "Scoop", collection = "Pockets"))
             assertEquals(listOf("Pockets"), ideas.observeIdeas().first().map { it.collection })
+        } finally {
+            database.close()
+        }
+    }
+
+    /** Version 9 books kept chapters on their pages; they show the same, and can then be rearranged. */
+    @Test
+    fun version9BooksKeepTheirPagesAndChapters() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-test-v9.db"
+        context.deleteDatabase(name)
+        NoteDatabase.create(context, name).run { openHelper.writableDatabase; close() }
+        // Take the new column back out for a true version 9 file.
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DROP TABLE journals")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `journals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `color` INTEGER NOT NULL, `pattern` INTEGER NOT NULL, " +
+                    "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deletedAt` INTEGER, `paper` TEXT)"
+            )
+            db.execSQL("INSERT INTO journals (id, title, color, pattern, createdAt, updatedAt) VALUES (1, 'Days', 1, 2, 1, 1)")
+            db.execSQL("INSERT INTO journal_pages (id, journalId, day, title, body, createdAt, updatedAt) VALUES (1, 1, 20000, 'Moss', 'green', 1, 1)")
+            db.execSQL("INSERT INTO journal_pages (id, journalId, day, title, body, createdAt, updatedAt, chapter) VALUES (2, 1, 20001, 'Rain', 'wet', 1, 1, 'Spring')")
+            db.version = 9
+        }
+
+        val database = NoteDatabase.create(context, name)
+        try {
+            val repo = com.boro.notes.data.RoomJournalRepository(database.journalDao())
+            val pages = repo.observePages(1).first()
+            assertEquals(listOf("Rain", "Moss"), pages.map { it.title })
+            val outline = com.boro.notes.data.BookOutline.of(repo.getJournal(1)!!.outline, pages)
+            assertEquals(listOf("page-1", "heading-1", "page-2"), outline.map { it.key })
+            assertEquals("Spring", outline[1].chapter)
+
+            repo.setOutline(1, com.boro.notes.data.BookOutline.encode(outline.reversed()))
+            // Saving the cover or a page leaves the outline alone.
+            repo.updateJournal(repo.getJournal(1)!!.copy(title = "Field days", outline = null))
+            repo.savePage(1, "Moss walk", "green", null)
+            assertEquals(listOf("Moss walk", "Rain"), repo.observePages(1).first().map { it.title })
+            assertEquals("Field days", repo.getJournal(1)!!.title)
         } finally {
             database.close()
         }

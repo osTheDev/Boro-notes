@@ -24,7 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixNormal
@@ -74,7 +77,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,9 +91,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -144,6 +154,8 @@ internal fun FormattingBar(
     end: @Composable () -> Unit = {},
     /** Laid out as a block, wrapping onto more rows instead of scrolling sideways (the journal's book view). */
     block: Boolean = false,
+    /** More choices at the end of the Page style menu. */
+    pageExtras: @Composable () -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     var open by rememberSaveable { mutableStateOf(true) }
@@ -160,9 +172,13 @@ internal fun FormattingBar(
     // Photos come from the system photo picker (no storage permission needed) and are copied in.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            importImage(context, uri)?.let { insert(ImageBlock(NoteDoc.newId(), it)) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val files = uris.mapNotNull { importImage(context, it) }
+            // Several at once come in small, so they lie side by side instead of filling pages.
+            val width = if (files.size > 1) ImageBlock.SMALL else 1f
+            focusManager.clearFocus()
+            editor.insertPhotos(files.map { ImageBlock(NoteDoc.newId(), it, width = width) })
         }
     }
 
@@ -186,8 +202,10 @@ internal fun FormattingBar(
     val objectSelected = focusedBlock is TableBlock || focusedBlock is ImageBlock || focusedBlock is DrawingBlock || focusedBlock is DividerBlock
 
     Surface(
-        tonalElevation = 3.dp,
-        shadowElevation = if (atTop) 2.dp else 6.dp,
+        color = if (block) Color.Transparent else cs.surface,
+        contentColor = cs.onSurface,
+        tonalElevation = if (block) 0.dp else 3.dp,
+        shadowElevation = if (block) 0.dp else if (atTop) 2.dp else 6.dp,
         modifier = Modifier.fillMaxWidth().testTag(TAG_FORMAT_BAR),
     ) {
       Column {
@@ -200,8 +218,14 @@ internal fun FormattingBar(
                     horizontalArrangement = if (atTop) Arrangement.Start else Arrangement.End,
                 ) { showPill() }
             } else {
-            val tools: @Composable () -> Unit = {
-              if (rich != null) {
+            // Undo comes first and is always there, whatever is selected.
+            val undoTools: @Composable () -> Unit = {
+              ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
+                  ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "format-undo", enabled = editor.canUndo) { editor.undo() }
+                  ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "format-redo", enabled = editor.canRedo) { editor.redo() }
+              }
+            }
+            val textTools: @Composable () -> Unit = {
                 // Text: paragraph style, B I U S, colour, highlight.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
                     ToolMenu(Icons.Filled.TextFields, "Text style", "format-style") { close ->
@@ -211,7 +235,7 @@ internal fun FormattingBar(
                                 enabled = focusedBlock is TextBlock,
                                 trailingIcon = { if ((focusedBlock as? TextBlock)?.kind == kind) Icon(Icons.Filled.Check, null) },
                                 onClick = {
-                                    (focusedBlock as? TextBlock)?.let { editor.update(editor.doc.replace(editor.latest(it).copy(kind = kind))) }
+                                    editor.restyle(kind)
                                     close()
                                 },
                             )
@@ -256,7 +280,10 @@ internal fun FormattingBar(
                         )
                     }
                 }
-                // Lists.
+            }
+            // Laid out as a block, outdent and indent only take up room in a list.
+            val indents = !block || rich?.isList == true
+            val listTools: @Composable () -> Unit = {
                 ToolGroup(cs.secondaryContainer, cs.onSecondaryContainer) {
                     ToolButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Bullets", "format-bullets", enabled = rich != null, selected = rich?.isUnorderedList == true) {
                         rich?.toggleUnorderedList()
@@ -264,26 +291,31 @@ internal fun FormattingBar(
                     ToolButton(Icons.Filled.FormatListNumbered, "Numbers", "format-numbers", enabled = rich != null, selected = rich?.isOrderedList == true) {
                         rich?.toggleOrderedList()
                     }
-                    ToolButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", "format-outdent", enabled = rich?.canDecreaseListLevel == true) {
+                    if (indents) ToolButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent", "format-outdent", enabled = rich?.canDecreaseListLevel == true) {
                         rich?.decreaseListLevel()
                     }
-                    ToolButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", "format-indent", enabled = rich?.canIncreaseListLevel == true) {
+                    if (indents) ToolButton(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent", "format-indent", enabled = rich?.canIncreaseListLevel == true) {
                         rich?.increaseListLevel()
                     }
                 }
-              }
-              if (!objectSelected) {
-                // Insert blocks.
+            }
+            val insertTools: @Composable () -> Unit = {
                 ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
                     ToolButton(Icons.Filled.CheckBox, "Checklist", "insert-check") { insert(CheckBlock(NoteDoc.newId())) }
                     ToolButton(Icons.Filled.TableChart, "Insert table", "insert-table") {
                         val t = TableBlock.blank(); insert(t, "${t.id}@0,0")
                     }
-                    ToolButton(Icons.Filled.ViewColumn, "Insert 2 columns", "insert-columns") {
-                        val c = ColumnsBlock(NoteDoc.newId(), listOf("", "")); insert(c, "${c.id}#0")
-                    }
-                    ToolButton(Icons.Filled.ViewWeek, "Insert 3 columns", "insert-columns-3") {
-                        val c = ColumnsBlock(NoteDoc.newId(), listOf("", "", "")); insert(c, "${c.id}#0")
+                    fun columns(n: Int) { val c = ColumnsBlock(NoteDoc.newId(), List(n) { "" }); insert(c, "${c.id}#0") }
+                    if (block) ToolMenu(Icons.Filled.ViewColumn, "Insert columns", "insert-columns", backToTyping = false) { close ->
+                        for (n in 2..3) DropdownMenuItem(
+                            text = { Text("$n columns") },
+                            leadingIcon = { Icon(if (n == 2) Icons.Filled.ViewColumn else Icons.Filled.ViewWeek, null) },
+                            onClick = { columns(n); close() },
+                            modifier = Modifier.testTag("insert-columns-$n"),
+                        )
+                    } else {
+                        ToolButton(Icons.Filled.ViewColumn, "Insert 2 columns", "insert-columns") { columns(2) }
+                        ToolButton(Icons.Filled.ViewWeek, "Insert 3 columns", "insert-columns-3") { columns(3) }
                     }
                     ToolButton(Icons.Filled.HorizontalRule, "Insert divider", "insert-divider") { insert(DividerBlock(NoteDoc.newId())) }
                     ToolButton(Icons.Filled.AddPhotoAlternate, "Insert photo", "insert-image") {
@@ -296,23 +328,44 @@ internal fun FormattingBar(
                         editor.sketching = DrawingBlock(NoteDoc.newId(), pattern = 1)
                     }
                 }
-                // Page look.
+            }
+            val pageTools: @Composable () -> Unit = {
                 ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
-                    ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) { close ->
-                        PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)); close() }
+                    ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) {
+                        // Stays open, so colour, lines and margin can be tried together.
+                        PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)) }
+                        pageExtras()
                     }
                 }
-              }
-              if (focusedBlock != null && focusedBlock !is TextBlock) BlockTools(editor, focusedBlock, label = objectSelected)
-                if (!block) ToolButton(Icons.Filled.KeyboardArrowDown, "Hide formatting", "format-hide") { open = false }
+            }
+            val blockTools: (@Composable () -> Unit)? = focusedBlock?.takeIf { it !is TextBlock }?.let { b -> { BlockTools(editor, b, label = objectSelected) } }
+            val tools: @Composable () -> Unit = {
+                undoTools()
+                if (rich != null) { textTools(); listTools() }
+                if (!objectSelected) { insertTools(); pageTools() }
+                blockTools?.invoke()
+                ToolButton(Icons.Filled.KeyboardArrowDown, "Hide formatting", "format-hide") { open = false }
             }
             if (block) {
-                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                androidx.compose.foundation.layout.FlowRow(
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) { tools() }
+                // Two rows that fill the width: the tools share it evenly, so there's no empty space.
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!objectSelected) {
+                        if (rich != null) FilledRow(tools = 9, groups = 2) { undoTools(); textTools() }
+                        FilledRow(tools = (if (rich != null && indents) 4 else 2) + 7, groups = 3) {
+                            if (rich != null) listTools() else undoTools()
+                            insertTools()
+                            pageTools()
+                        }
+                    }
+                    if (blockTools != null) @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class) androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (objectSelected) undoTools()
+                        blockTools()
+                    }
+                }
             } else {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -325,6 +378,56 @@ internal fun FormattingBar(
           end()
         }
       }
+    }
+}
+
+/** How wide a [ToolButton] is; rows that fill the width stretch or squeeze it. */
+private val LocalToolWidth = androidx.compose.runtime.compositionLocalOf { 42.dp }
+
+/** A row of [groups] tool groups holding [tools] buttons between them, sized to fill the width. */
+@Composable
+private fun FilledRow(tools: Int, groups: Int, content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val each = ((maxWidth - 4.dp * groups - 6.dp * (groups - 1)) / tools).coerceIn(30.dp, 64.dp)
+        CompositionLocalProvider(LocalToolWidth provides each) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        }
+    }
+}
+
+/**
+ * Colours for the see-through bar over a book's page, dyed to match the book's cover ([cloth]):
+ * the colour of [paper] with a hint of cloth, or [dark] cloth with light icons. Tools sit on nearly
+ * solid patches, so writing on the page doesn't run through them; menus are solid.
+ */
+@Composable
+internal fun SeeThroughTheme(paper: Paper, cloth: Color, dark: Boolean, content: @Composable () -> Unit) {
+    // Book pages on the default paper are cream whatever the app theme.
+    val under = when {
+        dark -> paper.copy(color = PaperColor.CHARCOAL)
+        paper.color.argb == null -> paper.copy(color = PaperColor.CREAM)
+        else -> paper
+    }
+    PaperTheme(under) {
+        val cs = MaterialTheme.colorScheme
+        val ink = cs.onSurface
+        // Pale cloth is dyed deeper under light icons, so they always stand out.
+        val dye = if (under.color.dark && cloth.luminance() > 0.12f) lerp(cloth, Color.Black, 0.5f) else cloth
+        val base = lerp(cs.surface, dye, if (dark) 0.3f else 0.08f)
+        fun patch(strength: Float) = lerp(base, dye, strength).copy(alpha = 0.9f)
+        val soft = ink.copy(alpha = 0.08f).compositeOver(base).copy(alpha = 0.9f)
+        val delete = Color(0xFFD32F2F).copy(alpha = 0.3f).compositeOver(base).copy(alpha = 0.9f)
+        MaterialTheme(
+            colorScheme = cs.copy(
+                surface = base, background = base, surfaceContainer = base, surfaceContainerLow = base,
+                primaryContainer = soft, onPrimaryContainer = ink,
+                secondaryContainer = patch(if (dark) 0.5f else 0.18f), onSecondaryContainer = ink,
+                tertiaryContainer = patch(if (dark) 0.85f else 0.34f), onTertiaryContainer = ink,
+                errorContainer = delete, onErrorContainer = ink,
+                surfaceVariant = soft, onSurfaceVariant = ink,
+            ),
+            content = content,
+        )
     }
 }
 
@@ -368,10 +471,23 @@ private fun BlockTools(editor: DocEditor, block: Block, label: Boolean) {
         }
         if (block is ImageBlock) {
             val img = { editor.latest(block) }
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            var turning by remember { mutableStateOf(false) }
             ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
                 listOf("Small" to 0.4f, "Half" to 0.6f, "Full" to 1f).forEach { (name, w) ->
                     ChipTool(name, "image-${name.lowercase()}", selected = img().width == w) {
                         editor.update(editor.doc.replace(img().copy(width = w)))
+                    }
+                }
+            }
+            ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
+                ToolButton(Icons.Filled.Crop, "Crop", "image-crop", selected = img().crop != null) { editor.cropping = block.id }
+                ToolButton(Icons.AutoMirrored.Filled.RotateRight, "Turn", "image-turn", enabled = !turning) {
+                    turning = true
+                    scope.launch {
+                        rotateStoredImage(context, img().file, clockwise = true)?.let { editor.update(editor.doc.replace(img().turned(it))) }
+                        turning = false
                     }
                 }
             }
@@ -389,13 +505,12 @@ private fun BlockTools(editor: DocEditor, block: Block, label: Boolean) {
             }
         }
         ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
-            ToolButton(Icons.Filled.ArrowUpward, "Move up", "block-up") { editor.update(editor.doc.move(block.id, -1)) }
-            ToolButton(Icons.Filled.ArrowDownward, "Move down", "block-down") { editor.update(editor.doc.move(block.id, 1)) }
+            ToolButton(Icons.Filled.ArrowUpward, "Move up", "block-up") { editor.step(block.id, down = false) }
+            ToolButton(Icons.Filled.ArrowDownward, "Move down", "block-down") { editor.step(block.id, down = true) }
         }
         ToolGroup(cs.errorContainer, cs.onErrorContainer) {
             ToolButton(Icons.Filled.Delete, "Delete $name", "block-delete") {
-                editor.update(editor.doc.remove(block.id))
-                editor.focused = null
+                editor.delete(block.id)
             }
         }
     }
@@ -535,7 +650,7 @@ internal fun ToolButton(
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(42.dp)
+            .size(LocalToolWidth.current, 42.dp)
             .bounce(source)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) tint.copy(alpha = 0.18f) else Color.Transparent)
@@ -582,11 +697,38 @@ internal fun ToolMenu(
     tag: String,
     enabled: Boolean = true,
     accent: Color? = null,
+    /** Bring the keyboard back when it closes, if it was up. */
+    backToTyping: Boolean = true,
     content: @Composable (close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    // While typing, the keyboard leaves a menu so little room that it opens cut off and has to be
+    // scrolled. So the keyboard goes down first, the menu opens whole, and closing it brings the
+    // keyboard back.
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val keyboardHeight = rememberKeyboardHeight()
+    var typing by remember { mutableStateOf(false) }
+    fun close() {
+        open = false
+        if (!typing) return
+        typing = false
+        if (!backToTyping) return
+        scope.launch {
+            delay(120) // the menu's window has to be gone before the page can ask for the keyboard
+            keyboard?.show()
+        }
+    }
     Box {
-        ToolButton(icon, description, tag, enabled = enabled, selected = open, accent = accent) { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) { content { open = false } }
+        ToolButton(icon, description, tag, enabled = enabled, selected = open, accent = accent) {
+            if (keyboardHeight() == 0) open = true
+            else scope.launch {
+                typing = true
+                keyboard?.hide()
+                withTimeoutOrNull(600) { snapshotFlow { keyboardHeight() }.first { it == 0 } }
+                open = true
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = ::close) { content(::close) }
     }
 }

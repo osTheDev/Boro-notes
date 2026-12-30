@@ -79,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.testTag
@@ -122,6 +123,7 @@ fun designsEditorOpen(designsVm: DesignsViewModel, projectsVm: ProjectsViewModel
     designsVm.sketch.collectAsStateWithLifecycle().value != null ||
         designsVm.garment.collectAsStateWithLifecycle().value != null ||
         designsVm.measurements.collectAsStateWithLifecycle().value != null ||
+        designsVm.mill.collectAsStateWithLifecycle().value != null ||
         projectsVm.open.collectAsStateWithLifecycle().value != null ||
         ideasVm.open.collectAsStateWithLifecycle().value != null
 
@@ -159,10 +161,12 @@ private fun DesignsContent(
     val sketch by designsVm.sketch.collectAsStateWithLifecycle()
     val garment by designsVm.garment.collectAsStateWithLifecycle()
     val measuring by designsVm.measurements.collectAsStateWithLifecycle()
+    val millOpen = designsVm.mill.collectAsStateWithLifecycle().value != null
     val project by projectsVm.open.collectAsStateWithLifecycle()
     val idea by ideasVm.open.collectAsStateWithLifecycle()
     val designs by designsVm.all.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(StudioTab.DESIGNS) }
+    val views = rememberShelfViews()
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         designsVm.flush()
         projectsVm.flush()
@@ -174,6 +178,11 @@ private fun DesignsContent(
     val currentIdea = idea
     val currentProject = project
     when {
+        millOpen -> {
+            // The mill sits over whatever is open, so Back returns to it (e.g. the design you're filling).
+            BackHandler { designsVm.closeMill() }
+            FabricMill(designsVm)
+        }
         measuring != null -> {
             BackHandler { designsVm.closeMeasurements() }
             MeasurementsScreen(designsVm)
@@ -199,12 +208,12 @@ private fun DesignsContent(
             )
         }
         else -> Column(Modifier.fillMaxSize().deskPaper(rememberDesk())) {
-            StudioTabs(tab, look, onLookChange) { tab = it }
+            StudioTabs(tab, look, onLookChange, view = if (tab == StudioTab.PATTERN) null else views[tab.name], onView = { views[tab.name] = it }, onMill = designsVm::openMill) { tab = it }
             when (tab) {
-                StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f))
+                StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f), views[tab.name])
                 StudioTab.PATTERN -> PatternComingSoon(Modifier.weight(1f))
-                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f))
-                StudioTab.PROJECTS -> ProjectsList(projectsVm, Modifier.weight(1f))
+                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f), views[tab.name])
+                StudioTab.PROJECTS -> ProjectsList(projectsVm, Modifier.weight(1f), views[tab.name])
             }
         }
     }
@@ -216,6 +225,9 @@ private fun StudioTabs(
     tab: StudioTab,
     look: com.boro.notes.ui.theme.LookSettings,
     onLookChange: (com.boro.notes.ui.theme.LookSettings) -> Unit,
+    view: ShelfView?,
+    onView: (ShelfView) -> Unit,
+    onMill: () -> Unit = {},
     onPick: (StudioTab) -> Unit,
 ) {
     val desk = rememberDesk()
@@ -224,9 +236,16 @@ private fun StudioTabs(
         selected = tab.ordinal,
         onPick = { onPick(StudioTab.entries[it]) },
         trailing = {
-            // The desk paper for all of Designs: tint, grid and grain, right in the tab bar.
-            Box(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
+            // The page's view (tiles or list, big or small) and the desk paper for all of Designs, right in the tab bar.
+            Row(Modifier.paperCard(desk, RoundedCornerShape(14.dp), lift = 2.dp).padding(2.dp)) {
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides desk.onCard) {
+                    // The fabric mill: roll random cloth for ideas.
+                    ToolButton(Icons.Filled.Casino, "Fabric mill", "studio-mill", onClick = onMill)
+                    if (view != null) {
+                        ToolPopup(view.icon, "View", "studio-view") { close ->
+                            ShelfViewChoices(view) { onView(it); close() }
+                        }
+                    }
                     ToolPopup(Icons.Filled.Texture, "Desk paper", "studio-desk", accent = desk.paper) { _ ->
                         DeskSettings(look, onLookChange)
                     }
@@ -252,9 +271,9 @@ private fun PatternComingSoon(modifier: Modifier) {
     }
 }
 
-/** Designs as a grid of thumbnails, newest first. */
+/** Designs, newest first, as tiles or a list in the picked [view]. */
 @Composable
-private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
+private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier, view: ShelfView = ShelfView.MEDIUM) {
     val all by vm.all.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
     val desk = rememberDesk()
@@ -263,33 +282,50 @@ private fun DesignGrid(vm: DesignsViewModel, modifier: Modifier) {
             EmptyDesigns(Modifier.fillMaxSize())
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(150.dp),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = view.columns,
+                contentPadding = SHELF_PADDING,
+                horizontalArrangement = Arrangement.spacedBy(view.spacing),
+                verticalArrangement = Arrangement.spacedBy(view.spacing),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 gridItems(all, key = { it.id }) { design ->
-                    Column(
-                        Modifier
-                            .paperCard(desk)
-                            .clickable { vm.open(design.id) }
-                            .testTag("$TAG_DESIGN_PREFIX${design.id}"),
-                    ) {
-                        DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f), background = Color.Transparent)
-                        Text(
-                            design.name.ifBlank { "Untitled design" },
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
+                    val name = design.name.ifBlank { "Untitled design" }
+                    if (view.isList) {
+                        ShelfRow(view, name, "$TAG_DESIGN_PREFIX${design.id}", onOpen = { vm.open(design.id) },
+                            thumb = { DesignThumbnail(design, it, background = Color.Transparent) }) { small ->
+                            Text(designKind(design), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!small) Text(editedLabel(design.updatedAt), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    } else {
+                        Column(
+                            Modifier
+                                .paperCard(desk)
+                                .clickable { vm.open(design.id) }
+                                .testTag("$TAG_DESIGN_PREFIX${design.id}"),
+                        ) {
+                            DesignThumbnail(design, Modifier.fillMaxWidth().aspectRatio(1f), background = Color.Transparent)
+                            Text(
+                                name,
+                                style = if (view == ShelfView.SMALL) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = if (view == ShelfView.SMALL) 6.dp else 10.dp, vertical = if (view == ShelfView.SMALL) 4.dp else 8.dp),
+                            )
+                        }
                     }
                 }
             }
         }
         NewDesignFab(vm)
     }
+}
+
+/** What a design is, for list rows: the garment's name, or "Sketch" for an old freehand design. */
+@Composable
+private fun designKind(design: Design): String = remember(design.shapes) {
+    if (com.boro.notes.garment.Garments.isGarment(design.shapes)) {
+        com.boro.notes.garment.Garments.decode(design.shapes)?.let { g -> runCatching { com.boro.notes.garment.Garments.name(g.kind, g.fit) }.getOrNull() } ?: "Garment"
+    } else "Sketch"
 }
 
 /** One spoke of the + wheel. */
@@ -307,10 +343,12 @@ private fun NewDesignFab(vm: DesignsViewModel) {
     var picked by remember { mutableStateOf<Pair<com.boro.notes.garment.GarmentKind, com.boro.notes.garment.Fit>?>(null) }
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
-    val garments = remember(profiles) {
-        com.boro.notes.garment.GarmentKind.entries.flatMap { kind ->
+    // Bottoms or tops: the wheel shows one family at a time so each garment stays big.
+    var tops by rememberSaveable { mutableStateOf(false) }
+    val garments = remember(profiles, tops) {
+        com.boro.notes.garment.GarmentKind.entries.filter { it.top == tops }.flatMap { kind ->
             kind.fits.map { fit ->
-                WheelItem("wheel-${kind.name}-${fit.name}", com.boro.notes.garment.Garments.name(kind, fit),
+                WheelItem("wheel-${kind.name}-${fit.name}", if (kind.top) kind.short else com.boro.notes.garment.Garments.name(kind, fit),
                     com.boro.notes.garment.Garments.create(kind, fit, profiles.firstOrNull())) { picked = kind to fit }
             }
         }
@@ -353,7 +391,23 @@ private fun NewDesignFab(vm: DesignsViewModel) {
                 val rad = Math.toRadians(a.toDouble())
                 Triple(item, (radius * kotlin.math.cos(rad)).toFloat(), (radius * kotlin.math.sin(rad)).toFloat())
             }
-            (place(garments, 250f, 180f, 270f) + place(inner, 112f, 195f, 255f)).forEach { (item, dx, dy) ->
+            // Tops are six, so they sit on two rings.
+            val spokes = if (garments.size > 4) place(garments.take(3), 190f, 180f, 270f) + place(garments.drop(3), 290f, 210f, 250f)
+            else place(garments, 250f, 180f, 270f)
+            Row(
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp).clip(RoundedCornerShape(50)).background(cs.surfaceContainerHigh).padding(4.dp),
+            ) {
+                listOf(false to "Bottoms", true to "Tops").forEach { (t, label) ->
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (tops == t) cs.onPrimary else cs.onSurface,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (tops == t) cs.primary else Color.Transparent)
+                            .clickable { tops = t }.padding(horizontal = 18.dp, vertical = 10.dp).testTag(if (t) "wheel-tops" else "wheel-bottoms"),
+                    )
+                }
+            }
+            (spokes + place(inner, 112f, 195f, 255f)).forEach { (item, dx, dy) ->
                 val big = item.garment != null
                 val disc = if (big) 92.dp else 60.dp
                 // Centred on the + button's centre, then pushed out along its spoke.

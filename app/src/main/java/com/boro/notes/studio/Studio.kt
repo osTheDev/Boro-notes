@@ -70,13 +70,22 @@ data class SketchPad(
     val photoRot: Float = 0f,
     val padW: Float = 1f,
     val padH: Float = PAD_HEIGHT,
+    /** Set for a Paint picture: the pixels live in a PNG and the pad is just its frame. */
+    val paint: PaintRef? = null,
 ) {
     /** Every stroke on every layer, bottom first. */
     val strokes: List<PadStroke> get() = layers.flatMap { it.strokes }
     val activeIndex: Int get() = active.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
     val activeLayer: PadLayer get() = layers.getOrElse(activeIndex) { PadLayer("1", "Layer 1") }
-    val isEmpty get() = layers.all { it.strokes.isEmpty() } && photo == null
+    val isEmpty get() = layers.all { it.strokes.isEmpty() } && photo == null && (paint == null || paint.rev == 0)
 }
+
+/**
+ * A Paint picture: [file] is its PNG in filesDir/images, [w] × [h] pixels on a [bg] background.
+ * [rev] goes up each time the PNG is saved (so thumbnails reload); 0 means nothing painted yet.
+ */
+@Serializable
+data class PaintRef(val file: String, val w: Int, val h: Int, val bg: Long = 0xFFFFFFFF, val rev: Int = 0)
 
 /** A side of the pad, for growing it. */
 enum class PadSide { LEFT, TOP, RIGHT, BOTTOM }
@@ -112,7 +121,15 @@ data class CollageItem(
     val cropB: Float = 1f,
     /** Sticky note text size, as a multiple of the normal size. */
     val textSize: Float = 1f,
+    /** A sticky note's height (board units) set by its handles; 0 = the default for its width. It still grows to fit its text. */
+    val h: Float = 0f,
+    /** The width a sticky note's text is sized for; 0 = its width. Handles keep it, so the text wraps instead of scaling. */
+    val fontW: Float = 0f,
 ) {
+    /** The width a sticky note's text is sized for. */
+    val textW: Float get() = if (fontW > 0f) fontW else w
+    /** A sticky note's height before its text makes it taller. */
+    val noteH: Float get() = if (h > 0f) h else w * 0.8f
     val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR < 1f || cropB < 1f
 }
 
@@ -504,6 +521,43 @@ object Board {
         return if (lx in 0f..item.w && ly in 0f..h) 4 else null
     }
 
+    /**
+     * Drags one of a sticky note's eight handles by ([dx], [dy]) board units in the note's own
+     * (unturned) frame: 0 top-left, 1 top, 2 top-right, 3 right, 4 bottom-right, 5 bottom,
+     * 6 bottom-left, 7 left. The opposite edge stays put on the board (turned notes too), the text
+     * keeps its size and rewraps, and the note never gets smaller than [minW] x [minH]. [h] is the
+     * note's height when the drag started.
+     */
+    fun resizeNote(item: CollageItem, h: Float, handle: Int, dx: Float, dy: Float, minW: Float = 0.06f, minH: Float = 0.04f): CollageItem {
+        var l = 0f; var t = 0f; var r = item.w; var b = h
+        val left = handle == 0 || handle == 6 || handle == 7
+        val right = handle == 2 || handle == 3 || handle == 4
+        val top = handle == 0 || handle == 1 || handle == 2
+        val bottom = handle == 4 || handle == 5 || handle == 6
+        if (left) l = (l + dx).coerceAtMost(r - minW)
+        if (right) r = (r + dx).coerceAtLeast(l + minW)
+        if (top) t = (t + dy).coerceAtMost(b - minH)
+        if (bottom) b = (b + dy).coerceAtLeast(t + minH)
+        val nw = r - l
+        val nh = b - t
+        // The new centre, moved from the old one in the note's frame, turned back onto the board.
+        val mx = (l + r) / 2 - item.w / 2
+        val my = (t + b) / 2 - h / 2
+        val a = item.rot * PI.toFloat() / 180f
+        val cx = item.x + item.w / 2 + mx * cos(a) - my * sin(a)
+        val cy = item.y + h / 2 + mx * sin(a) + my * cos(a)
+        return item.copy(x = cx - nw / 2, y = cy - nh / 2, w = nw, h = nh, fontW = item.textW)
+    }
+
+    /** Which of a note's eight handles (see [resizeNote]) is within [r] of ([x], [y]), nearest first. */
+    fun noteHandleAt(item: CollageItem, h: Float, x: Float, y: Float, r: Float): Int? {
+        val (lx, ly) = local(item, h, x, y)
+        val w = item.w
+        val pts = listOf(Pt(0f, 0f), Pt(w / 2, 0f), Pt(w, 0f), Pt(w, h / 2), Pt(w, h), Pt(w / 2, h), Pt(0f, h), Pt(0f, h / 2))
+        val p = Pt(lx, ly)
+        return pts.indices.minByOrNull { pts[it].dist(p) }?.takeIf { pts[it].dist(p) <= r }
+    }
+
     /** A board point in an item's own frame (top-left at 0,0, unturned). */
     fun local(item: CollageItem, h: Float, x: Float, y: Float): Pair<Float, Float> {
         val cx = item.x + item.w / 2
@@ -552,7 +606,7 @@ object Board {
         val slots = mosaicSlots(c)
         var minX = 0f; var minY = 0f; var maxX = 1f; var maxY = 1f
         c.items.forEach { item ->
-            val s = slots[item.id] ?: Slot(item.x, item.y, item.w, item.w)
+            val s = slots[item.id] ?: Slot(item.x, item.y, item.w, if (item.kind == CollageKind.TEXT) item.noteH else item.w)
             minX = minOf(minX, s.x); minY = minOf(minY, s.y)
             maxX = maxOf(maxX, s.x + s.w); maxY = maxOf(maxY, s.y + s.h)
         }
@@ -958,8 +1012,79 @@ object Pad {
     fun distance(a: Pt, b: Pt) = hypot(a.x - b.x, a.y - b.y)
 }
 
-/** A soft fabric colour: [base], with an optional woven stripe (hickory). */
-data class Fabric(val name: String, val base: Long, val stripe: Long? = null)
+/** A soft fabric colour: [base], with an optional woven stripe (hickory), drawn with a [weave] texture. */
+data class Fabric(val name: String, val base: Long, val stripe: Long? = null, val weave: Weave = Weave.TWILL, val swatch: Swatch? = null)
+
+/** The texture a fabric fill is drawn with. */
+@Serializable
+enum class Weave(val label: String) {
+    TWILL("Twill"),
+    PLAIN("Plain weave"),
+    CANVAS("Canvas"),
+    KNIT("Knit"),
+    RIB("Rib knit"),
+    CORDUROY("Corduroy"),
+    HERRINGBONE("Herringbone"),
+    RIPSTOP("Ripstop"),
+    WAFFLE("Waffle"),
+    SMOOTH("Smooth"),
+}
+
+/**
+ * The cloth to draw: fabric [index] (into [FABRICS]), recoloured with your own [colour] (ARGB) if
+ * set (a stripe goes, it's a plain colour then), and drawn with [weave]; null with neither.
+ */
+fun cloth(index: Int?, colour: Long? = null, weave: Weave? = null, swatch: Swatch? = null): Fabric? {
+    // A milled swatch carries its own colours and texture.
+    if (swatch != null) return Fabric(swatch.name.ifBlank { swatch.motif.label }, swatch.ground or 0xFF000000, null, swatch.weave, swatch)
+    val f = index?.let { FABRICS.getOrNull(it) }
+    if (f == null && colour == null) return null
+    val base = f ?: FABRICS[0]
+    val c = colour?.let { it or 0xFF000000 }
+    return Fabric(if (c != null) hex(c) else base.name, c ?: base.base, if (c != null) null else base.stripe, weave ?: base.weave)
+}
+
+/** "#1E2A47" for an ARGB colour. */
+fun hex(argb: Long): String = "#" + (argb and 0xFFFFFF).toString(16).uppercase().padStart(6, '0')
+
+/** Reads "#1E2A47", "1e2a47" or "#abc" as an opaque ARGB colour, or null. */
+fun parseHex(text: String): Long? {
+    var t = text.trim().removePrefix("#")
+    if (t.length == 3) t = t.map { "$it$it" }.joinToString("")
+    if (t.length != 6 || t.any { it.lowercaseChar() !in "0123456789abcdef" }) return null
+    return 0xFF000000 or t.toLong(16)
+}
+
+/**
+ * A big swatch grid for contrast: rows of hues from deep to pale, then greys. ARGB, row by row
+ * ([SWATCH_COLUMNS] a row).
+ */
+const val SWATCH_COLUMNS = 8
+
+val SWATCHES: List<Long> = run {
+    val hues = listOf(0f, 18f, 35f, 50f, 75f, 110f, 150f, 175f, 195f, 215f, 235f, 260f, 285f, 320f, 345f, 25f)
+    val shades = listOf(0.22f to 0.55f, 0.36f to 0.6f, 0.5f to 0.62f, 0.66f to 0.55f, 0.8f to 0.45f)
+    val out = ArrayList<Long>()
+    // Each column is a hue (two blocks of eight hues), each row a shade.
+    for (block in 0 until 2) for ((l, s) in shades) for (c in 0 until SWATCH_COLUMNS) out += hsl(hues[block * SWATCH_COLUMNS + c], s, l)
+    // Greys and neutrals: ink to paper.
+    listOf(0.08f, 0.2f, 0.32f, 0.45f, 0.58f, 0.72f, 0.86f, 0.96f).forEach { out += hsl(40f, 0.06f, it) }
+    out
+}
+
+/** An opaque ARGB colour from hue (degrees), saturation and lightness (0..1). */
+fun hsl(h: Float, s: Float, l: Float): Long {
+    val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+    val hh = ((h % 360f) + 360f) % 360f / 60f
+    val x = c * (1f - kotlin.math.abs(hh % 2f - 1f))
+    val (r, g, b) = when (hh.toInt()) {
+        0 -> Triple(c, x, 0f); 1 -> Triple(x, c, 0f); 2 -> Triple(0f, c, x)
+        3 -> Triple(0f, x, c); 4 -> Triple(x, 0f, c); else -> Triple(c, 0f, x)
+    }
+    val m = l - c / 2f
+    fun ch(v: Float) = ((v + m).coerceIn(0f, 1f) * 255f + 0.5f).toLong()
+    return 0xFF000000 or (ch(r) shl 16) or (ch(g) shl 8) or ch(b)
+}
 
 /** Fabric fills shared by sketches (and designs later): solid, slightly soft colours with a twill grain. */
 val FABRICS = listOf(

@@ -3,6 +3,7 @@ package com.boro.notes
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -64,6 +65,71 @@ class CoverStudioLayoutTest {
     }
 
     @Test
+    fun paintOpensWithRibbonColoursAndCog() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas)
+        rule.setContent { testRoot(notesVm, designsVm, projectsVm = projectsVm, ideasVm = ideasVm) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-SKETCH").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_IDEA).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-paint").performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag(com.boro.notes.ui.TAG_PAINT_CANVAS)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAINT).assertIsDisplayed()
+        // Every tool sits in the ribbon, undo/redo and the cog in the title bar, colours along the bottom.
+        listOf("paint-pencil", "paint-brush", "paint-spray", "paint-eraser", "paint-bucket", "paint-picker", "paint-shapes", "paint-text", "paint-select", "paint-undo", "paint-redo", "paint-cog", "paint-colours", "paint-mixer")
+            .forEach { rule.onNodeWithTag(it).assertIsDisplayed() }
+        // A stroke makes the picture worth keeping and can be undone.
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_PAINT_CANVAS).performTouchInput { swipe(center, center + Offset(80f, 40f)) }
+        rule.waitForIdle()
+        assertTrue((ideasVm.open.value?.pad?.paint?.rev ?: 0) >= 1)
+        rule.onNodeWithTag("paint-undo").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("paint-cog").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("paint-cog-popup").assertIsDisplayed()
+        rule.onNodeWithTag("paint-size-2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Size · 1080 × 1440 px").assertIsDisplayed()
+    }
+
+    @Test
+    fun paintShapesPopupHoldsAllItsSettings() {
+        val notes = FakeNoteRepository()
+        val ideas = FakeIdeaRepository()
+        val ideasVm = IdeasViewModel(ideas)
+        val designs = FakeDesignRepository()
+        rule.setContent {
+            testRoot(NotesViewModel(notes, SavedStateHandle()), DesignsViewModel(designs, notes, SavedStateHandle()), projectsVm = ProjectsViewModel(FakeProjectRepository(), designs, ideas), ideasVm = ideasVm)
+        }
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-tab-SKETCH").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(com.boro.notes.ui.TAG_NEW_IDEA).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("new-paint").performClick()
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag("paint-shapes")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("paint-shapes").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("paint-shapes-popup").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-6").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-style-2").assertIsDisplayed()
+        rule.onNodeWithTag("paint-shape-square").assertIsDisplayed()
+    }
+
+    @Test
     fun deskPaperIsSetFromTheTabBar() {
         val notes = FakeNoteRepository()
         val notesVm = NotesViewModel(notes, SavedStateHandle())
@@ -97,6 +163,44 @@ class CoverStudioLayoutTest {
         assertEquals(3, look.deskPaper)
         assertEquals(com.boro.notes.ui.theme.DeskGrid.GRAPH, look.deskGrid)
         assertEquals(false, look.deskGrain)
+    }
+
+    @Test
+    fun eachPageKeepsItsOwnView() {
+        val notes = FakeNoteRepository()
+        val notesVm = NotesViewModel(notes, SavedStateHandle())
+        val designs = FakeDesignRepository()
+        val designsVm = DesignsViewModel(designs, notes, SavedStateHandle())
+        val ideas = FakeIdeaRepository()
+        val projects = FakeProjectRepository(
+            listOf(com.boro.notes.data.Project(id = 1, name = "Crane jeans", step = com.boro.notes.data.ProjectStep.SEWING))
+        )
+        val projectsVm = ProjectsViewModel(projects, designs, ideas)
+        rule.setContent { testRoot(notesVm, designsVm, projectsVm = projectsVm, ideasVm = IdeasViewModel(ideas)) }
+
+        rule.onNodeWithTag("navDesigns").performClick()
+        rule.waitForIdle()
+        // The view button sits beside the desk button on the cover screen, all in one row.
+        rule.onNodeWithTag("studio-view").assertIsDisplayed()
+        rule.onNodeWithTag("studio-desk").assertIsDisplayed()
+        rule.onNodeWithTag("studio-tab-PROJECTS").performClick()
+        rule.waitForIdle()
+        for (v in com.boro.notes.ui.ShelfView.entries) {
+            rule.onNodeWithTag("studio-view").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag("view-${v.name}").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag("${com.boro.notes.ui.TAG_PROJECT_PREFIX}1").assertIsDisplayed()
+        }
+        // Projects ends on the small list; Sketch keeps the tiles it had.
+        val prefs = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSharedPreferences("studio", android.content.Context.MODE_PRIVATE)
+        assertEquals("ROWS", prefs.getString("view-PROJECTS", null))
+        assertEquals(null, prefs.getString("view-SKETCH", null))
+        // Pattern has nothing to lay out, so no view button.
+        rule.onNodeWithTag("studio-tab-PATTERN").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("studio-view").assertDoesNotExist()
     }
 
     @Test

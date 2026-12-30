@@ -215,6 +215,8 @@ class BoardInput(
     val cropId: String? = null,
     val cropAspect: Float = 1f,
     val onCrop: (CollageItem) -> Unit = {},
+    /** The height each sticky note's text needs (board units), so handles can't squash it. */
+    val noteFit: MutableMap<String, Float> = mutableMapOf(),
 )
 
 /**
@@ -306,7 +308,12 @@ fun CollageView(
                     CollageItemContent(
                         item, ideas, designs, board, depth, tile = slot?.let { it.h / it.w }, oldPrint = collage.oldPrint, grain = desk.grain,
                         cropEdit = if (input?.cropId == item.id && slot == null) 1f / viewZoom.coerceAtLeast(0.1f) else null,
+                        onNoteFit = if (input != null) { px -> input.noteFit[item.id] = px / boardPx } else null,
                     )
+                    // A picked note shows eight handles: drag one to stretch it, the text rewraps.
+                    if (isPicked && item.kind == CollageKind.TEXT && input?.viewOnly == false) {
+                        NoteHandles(1f / viewZoom.coerceAtLeast(0.1f), primary, Modifier.matchParentSize())
+                    }
                 }
             } }
             if (collage.marks.isNotEmpty() || collage.links.isNotEmpty()) {
@@ -411,6 +418,37 @@ private suspend fun AwaitPointerEventScope.boardGesture(
             return
         }
     }
+    // A picked note's handles stretch it; the opposite edge stays and the text rewraps.
+    val notePick = (first.pick as? BoardPick.Item)?.let { p -> c0.items.firstOrNull { it.id == p.id && it.kind == CollageKind.TEXT } }
+    if (notePick != null && !first.viewOnly) {
+        val h0 = first.heights[notePick.id] ?: notePick.noteH
+        val handle = Board.noteHandleAt(notePick, h0, at.x, at.y, reach(first, bp, 22f))
+        if (handle != null) {
+            var started = false
+            var tx = 0f
+            var ty = 0f
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.isEmpty() || pressed.size > 1) break
+                val ch = pressed.first()
+                val d = ch.position - ch.previousPosition
+                if (d != Offset.Zero) {
+                    val inp = input() ?: break
+                    if (!started) { started = true; inp.onGestureStart() }
+                    val (lx, ly) = Board.localMove(notePick, d.x / inp.zoom / bp, d.y / inp.zoom / bp)
+                    tx += lx; ty += ly
+                    // Only the edges a handle owns move, and never past the text.
+                    val minH = (inp.noteFit[notePick.id] ?: 0f).coerceAtLeast(0.04f)
+                    val next = Board.resizeNote(notePick, h0, handle, tx, ty, minH = minH)
+                    val cur = collage().items.firstOrNull { it.id == notePick.id } ?: break
+                    inp.onMoveItem(cur.copy(x = next.x, y = next.y, w = next.w, h = next.h, fontW = next.fontW))
+                }
+                event.changes.forEach { it.consume() }
+            }
+            return
+        }
+    }
     val under = hit(c0, first, bp, at)
     val pick = first.pick
     // Grab the picked thing only if the finger lands on it.
@@ -449,10 +487,14 @@ private suspend fun AwaitPointerEventScope.boardGesture(
                         inp.onMoveMosaic(drag.x * k, drag.y * k, scale)
                     } else {
                         rawRot += turn
+                        val nw = (cur.w * scale).coerceIn(0.05f, 3f)
+                        val f = nw / cur.w
                         inp.onMoveItem(
                             cur.copy(
                                 x = cur.x + drag.x * k, y = cur.y + drag.y * k,
-                                w = (cur.w * scale).coerceIn(0.05f, 3f),
+                                w = nw,
+                                // Pinching a note scales it whole, text and all.
+                                h = cur.h * f, fontW = cur.fontW * f,
                                 rot = Board.snapTurn(rawRot),
                             )
                         )
@@ -668,6 +710,8 @@ private fun CollageItemContent(
     tile: Float? = null, oldPrint: Boolean = false, grain: Boolean = true,
     /** Cropping in place: the whole photo shows faded around the frame, with corner handles (sized by this, 1 / zoom). */
     cropEdit: Float? = null,
+    /** A sticky note reports the height its text needs (px). */
+    onNoteFit: ((Float) -> Unit)? = null,
 ) {
     val tone = if (oldPrint) OLD_PRINT else null
     when (item.kind) {
@@ -741,22 +785,46 @@ private fun CollageItemContent(
                 if (design != null) DesignThumbnail(design, Modifier.fillMaxSize(), ink = Color(0xFF2B2B2B), background = Color(0xFFFBF8F1))
             }
         }
-        CollageKind.TEXT -> StickyNote(item, board, grain)
+        CollageKind.TEXT -> StickyNote(item, board, grain, onNoteFit)
     }
 }
 
-/** A sticky note on the board: square-ish, its text grows with it and with its own text size. */
+/**
+ * A sticky note on the board. Its text is sized for [CollageItem.textW] and its own text size, and
+ * wraps to the note's width; the note is [CollageItem.noteH] tall or taller if the text needs it.
+ */
 @Composable
-private fun StickyNote(item: CollageItem, board: Dp, grain: Boolean) {
+private fun StickyNote(item: CollageItem, board: Dp, grain: Boolean, onFit: ((Float) -> Unit)? = null) {
     val bg = Color(item.color)
     val ink = noteInk(item.color)
-    val k = (item.w / 0.3f).coerceIn(0.6f, 4f) * item.textSize
+    val base = (item.textW / 0.3f).coerceIn(0.6f, 4f)
+    val k = base * item.textSize
+    val pad = board * 0.02f * base
+    val padPx = with(LocalDensity.current) { pad.toPx() }
     Box(
-        Modifier.fillMaxWidth().heightIn(min = board * item.w * 0.8f).background(bg)
+        Modifier.fillMaxWidth().heightIn(min = board * item.noteH).background(bg)
             .then(if (grain) Modifier.drawBehind { drawGrain(0.9f) } else Modifier)
-            .padding(board * 0.02f * (item.w / 0.3f).coerceIn(0.6f, 4f)),
+            .padding(pad),
     ) {
-        Text(item.text.ifBlank { "Note" }, color = ink, fontSize = (board.value * 0.04f * k).coerceAtLeast(4f).sp, lineHeight = (board.value * 0.05f * k).coerceAtLeast(5f).sp)
+        Text(
+            item.text.ifBlank { "Note" }, color = ink,
+            fontSize = (board.value * 0.04f * k).coerceAtLeast(4f).sp, lineHeight = (board.value * 0.05f * k).coerceAtLeast(5f).sp,
+            modifier = if (onFit != null) Modifier.onSizeChanged { onFit(it.height + 2 * padPx) } else Modifier,
+        )
+    }
+}
+
+/** A picked note's eight drag handles (corners and edge middles), sized by [k] (1 / zoom). */
+@Composable
+private fun NoteHandles(k: Float, color: Color, modifier: Modifier) {
+    Canvas(modifier.testTag("note-handles")) {
+        val w = size.width
+        val h = size.height
+        listOf(Offset(0f, 0f), Offset(w / 2, 0f), Offset(w, 0f), Offset(w, h / 2), Offset(w, h), Offset(w / 2, h), Offset(0f, h), Offset(0f, h / 2)).forEach { c ->
+            drawCircle(Color.Black.copy(alpha = 0.3f), 8.dp.toPx() * k, c + Offset(1.dp.toPx() * k, 1.5.dp.toPx() * k))
+            drawCircle(Color.White, 7.5.dp.toPx() * k, c)
+            drawCircle(color, 5.dp.toPx() * k, c)
+        }
     }
 }
 
@@ -1336,6 +1404,7 @@ private fun NotepadDialog(item: CollageItem, onDone: (CollageItem) -> Unit, onDi
     var value by remember { mutableStateOf(TextFieldValue(item.text, TextRange(item.text.length))) }
     var color by remember { mutableStateOf(item.color) }
     var w by remember { mutableStateOf(item.w) }
+    var sized by remember { mutableStateOf(false) }
     var textSize by remember { mutableStateOf(item.textSize) }
     val ink = noteInk(color)
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1344,7 +1413,11 @@ private fun NotepadDialog(item: CollageItem, onDone: (CollageItem) -> Unit, onDi
                 Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (item.id.isEmpty()) "New note" else "Note", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("Cancel") }
-                    TextButton(onClick = { onDone(item.copy(text = value.text, color = color, w = w, textSize = textSize)); onDismiss() }, modifier = Modifier.testTag("notepad-done")) { Text("Done") }
+                    TextButton(onClick = { onDone(
+                        // A preset size starts the note fresh; otherwise the shape from its handles stays.
+                        if (sized) item.copy(text = value.text, color = color, w = w, h = 0f, fontW = 0f, textSize = textSize)
+                        else item.copy(text = value.text, color = color, textSize = textSize),
+                    ); onDismiss() }, modifier = Modifier.testTag("notepad-done")) { Text("Done") }
                 }
                 // List tools.
                 Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1370,7 +1443,10 @@ private fun NotepadDialog(item: CollageItem, onDone: (CollageItem) -> Unit, onDi
                 }
                 PopupSection("Colour") { ColourDots(NOTE_COLOURS, color, "note-colour") { color = it } }
                 PopupSection("Note size") {
-                    ChoiceChips(NOTE_SIZES.map { it.first }, NOTE_SIZES.indexOfFirst { it.second == w }, "note-size") { w = NOTE_SIZES[it].second }
+                    ChoiceChips(NOTE_SIZES.map { it.first }, if (item.h > 0f && !sized) -1 else NOTE_SIZES.indexOfFirst { it.second == w }, "note-size") { w = NOTE_SIZES[it].second; sized = true }
+                    if (item.id.isNotEmpty()) {
+                        Text("Or drag the dots round a picked note to any shape.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 PopupSection("Text size") {
                     ChoiceChips(TEXT_SIZES.map { it.first }, TEXT_SIZES.indexOfFirst { it.second == textSize }, "note-text-size") { textSize = TEXT_SIZES[it].second }

@@ -47,6 +47,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -120,6 +125,9 @@ const val TAG_NOTE_CHECK = "noteCheck"
 const val TAG_NOTE_BLANK = "noteBlank"
 const val TAG_NOTE_PAPER = "notePaper"
 
+/** How many steps back a page remembers while it's open. */
+private const val MAX_UNDO = 60
+
 
 /**
  * The formatted note body: rich text, checklists, tables, columns and dividers, with a compact
@@ -171,8 +179,86 @@ internal class DocEditor(initial: NoteDoc) {
     /** Reading only: typing, drawing and selecting blocks are off. */
     var readOnly by mutableStateOf(false)
 
+    /** The photo or drawing being dragged, or null. */
+    var drag by mutableStateOf<BlockDrag?>(null)
+    val map = PageMap()
+    /** The block just moved with the arrows (and a count, so each move is new), to keep it on screen. */
+    var stepped by mutableStateOf<Pair<String, Int>?>(null)
+    /** A photo's corner is being dragged to resize it. */
+    var sizing by mutableStateOf(false)
+    /** A finger is moving or resizing something on the page, so it isn't turning it. */
+    val handling get() = drag != null || sizing
+    /** The photo open in the crop screen (its block id), or null. */
+    var cropping by mutableStateOf<String?>(null)
+
+    /** Undo: the page as it was at each pause, oldest first, how it is now, and what was undone. */
+    private val past = ArrayDeque<NoteDoc>()
+    private val undone = ArrayDeque<NoteDoc>()
+    private var present: NoteDoc = initial
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+
     init {
         ensureStates(initial)
+        present = snapshot()
+    }
+
+    /** Notes the page as it is now as a step to undo to, if it changed. Returns it. */
+    fun settle(): NoteDoc {
+        val now = snapshot()
+        if (now != present) {
+            past.addLast(present)
+            if (past.size > MAX_UNDO) past.removeFirst()
+            undone.clear()
+            present = now
+            showUndo()
+        }
+        return now
+    }
+
+    fun undo() {
+        settle()
+        val back = past.removeLastOrNull() ?: return
+        undone.addLast(present)
+        restore(back)
+    }
+
+    fun redo() {
+        settle()
+        val next = undone.removeLastOrNull() ?: return
+        past.addLast(present)
+        restore(next)
+    }
+
+    private fun showUndo() {
+        canUndo = past.isNotEmpty()
+        canRedo = undone.isNotEmpty()
+    }
+
+    /** Puts the page back to [d]. Texts that stay keep their field, so the keyboard stays up too. */
+    private fun restore(d: NoteDoc) {
+        val now = snapshot()
+        update(d)
+        letGo()
+        for (b in d.blocks) {
+            val was = now.blocks.firstOrNull { it.id == b.id } ?: continue
+            when {
+                b is TextBlock && (was as? TextBlock)?.html != b.html -> reload(b.id, b.html)
+                b is ColumnsBlock -> b.columns.forEachIndexed { i, html ->
+                    if ((was as? ColumnsBlock)?.columns?.getOrNull(i) != html) reload("${b.id}#$i", html)
+                }
+            }
+        }
+        if (d.blocks.none { it.id == focusedBlockId }) focused = null
+        // Read back rather than taken as is: the text may write the same words a little differently.
+        present = snapshot()
+        showUndo()
+    }
+
+    private fun reload(key: String, html: String) {
+        rich[key]?.let { if (html.isEmpty()) it.clear() else it.setHtml(html) }
     }
 
     private fun ensureStates(d: NoteDoc) {
@@ -190,6 +276,119 @@ internal class DocEditor(initial: NoteDoc) {
     fun update(d: NoteDoc) {
         ensureStates(d)
         doc = d
+    }
+
+    /** Takes a document whose texts were split or joined, and lets go of the texts that are gone. */
+    private fun rearrange(d: NoteDoc) {
+        settle()
+        update(d)
+        letGo()
+    }
+
+    private fun letGo() {
+        rich.keys.retainAll { key -> doc.blocks.any { it.id == key.substringBefore('#') } }
+    }
+
+    /** Takes a photo, table, drawing or divider off the page. */
+    fun delete(id: String) {
+        rearrange(snapshot().delete(id))
+        focused = null
+    }
+
+    /** Which line of a text (by its [starts]) the character at [at] is on. */
+    private fun lineAt(starts: List<Int>, at: Int) = starts.indexOfLast { it <= at }.coerceAtLeast(0)
+
+    /** Gives the line the cursor is on, or every line with something selected, the style [kind]. */
+    fun restyle(kind: TextKind) {
+        val id = focused ?: return
+        val state = rich[id] ?: return
+        val starts = lineStarts(id)
+        val sel = state.selection
+        val first = lineAt(starts, sel.min)
+        // A selection that stops right at the start of a line doesn't include that line.
+        val last = lineAt(starts, if (sel.collapsed) sel.max else sel.max - 1)
+        val (d, line) = snapshot().restyle(id, first, last, kind) ?: return
+        rearrange(d)
+        reload(id, (d.blocks.first { it.id == id } as TextBlock).html)
+        select(id, line, sel.min - starts.getOrElse(first) { 0 }, sel.max - sel.min)
+    }
+
+    /** Puts the cursor [from] characters into line [line] of the text [id], selecting [length]. */
+    private fun select(id: String, line: Int, from: Int, length: Int = 0) {
+        val state = rich[id] ?: return
+        val end = state.annotatedString.text.length
+        val at = (lineStarts(id).getOrElse(line) { 0 } + from).coerceIn(0, end)
+        state.selection = TextRange(at, (at + length).coerceIn(at, end))
+    }
+
+    /** Backspace at the very start of a text right under another one: its first line joins the line above. */
+    fun joinAbove(id: String): Boolean {
+        val (d, line) = snapshot().joinUp(id) ?: return false
+        rearrange(d)
+        reload(id, (d.blocks.first { it.id == id } as TextBlock).html)
+        val at = lineStarts(id).getOrElse(line) { 0 }
+        // Both lines are in one text now: take out the break between them.
+        if (at > 0) rich[id]?.removeTextRange(TextRange(at - 1, at))
+        rich[id]?.selection = TextRange((at - 1).coerceAtLeast(0))
+        return true
+    }
+
+    /** Enter after a title or heading: the new line is ordinary writing, not another heading. */
+    fun leaveHeading(id: String) {
+        val state = rich[id] ?: return
+        val end = state.annotatedString.text.length
+        val starts = lineStarts(id)
+        if (starts.size < 2 || starts.last() != end || state.selection != TextRange(end)) return
+        state.removeTextRange(TextRange(end - 1, end))
+        val i = doc.indexOf(id)
+        val next = doc.blocks.getOrNull(i + 1) as? TextBlock
+        if (next != null && i + 1 == doc.blocks.lastIndex && next.kind == TextKind.BODY && rich[next.id]?.annotatedString?.text.isNullOrEmpty()) {
+            focusEnd(next.id)
+        } else {
+            val line = TextBlock(NoteDoc.newId())
+            update(doc.insertAfter(id, line))
+            pendingFocus = line.id
+        }
+    }
+
+    /** The arrows: moves block [id] past one line of text or one other block. */
+    fun step(id: String, down: Boolean) {
+        rearrange(snapshot().step(id, down))
+        stepped = id to (stepped?.second ?: 0) + 1
+    }
+
+    fun startDrag(id: String, ghost: ImageBitmap?) {
+        focused = id
+        drag = BlockDrag(id, snapshot(), ghost)
+    }
+
+    /** The finger is now at [finger] in the window: finds the nearest gap to drop in. */
+    fun dragTo(finger: Offset) {
+        val d = drag ?: return
+        val page = map.page?.takeIf { it.isAttached } ?: return
+        d.finger = finger
+        d.at = page.windowToLocal(finger)
+        val (sides, gaps) = map.drops(this, d).partition { it.x != null }
+        d.drop = sides.filter { d.at.y in it.y..it.bottom }.minByOrNull { kotlin.math.abs(it.x!! - d.at.x) }
+            ?: gaps.minByOrNull { kotlin.math.abs(it.y - d.at.y) }
+    }
+
+    fun endDrag() {
+        val d = drag ?: return
+        drag = null
+        d.drop?.let { rearrange(snapshot().moveTo(d.id, it.spot)) }
+    }
+
+    /** Where each line (paragraph) of text [key] starts in its characters. */
+    fun lineStarts(key: String): List<Int> = rich[key]?.annotatedString?.paragraphStyles.orEmpty().map { it.start }.sorted()
+
+    /** [block] put into the note under the line the cursor is on, or after the selected block. */
+    private fun insertedAtCursor(block: Block): NoteDoc {
+        val id = focusedBlockId
+        val text = doc.blocks.firstOrNull { it.id == id } as? TextBlock ?: return doc.insertAfter(id, block)
+        val cursor = rich[text.id]?.selection?.max ?: return doc.insertAfter(id, block)
+        val line = lineStarts(text.id).indexOfLast { it <= cursor }.coerceAtLeast(0)
+        return snapshot().insertInText(text.id, line, block)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -221,22 +420,31 @@ internal class DocEditor(initial: NoteDoc) {
     }.trim()
 
     /**
-     * Adds a block after the focused one. From the formatting bar the new block is only selected
+     * Adds a block under the cursor's line, or after the focused block. From the formatting bar the new block is only selected
      * (so its menus show) and the keyboard stays shut; typing into it is one tap away.
      * [keyboard] moves real focus there, for flows that are already typing (checklist Enter).
      */
     /** Puts a drawing from the overlay into the note: replaces it if it's already there, else inserts it. */
     fun saveDrawing(d: DrawingBlock) {
         if (doc.blocks.any { it.id == d.id }) update(doc.replace(d))
-        else update(doc.insertAfter(focusedBlockId, d))
+        else rearrange(insertedAtCursor(d))
         focused = null
         sketching = null
         eraser = false
     }
 
     fun insert(block: Block, focusKey: String = block.id, keyboard: Boolean = false) {
-        update(doc.insertAfter(focusedBlockId, block))
+        rearrange(insertedAtCursor(block))
         if (keyboard) pendingFocus = focusKey else focused = focusKey
+    }
+
+    /** Adds photos one after the other where the cursor is, and selects the last. */
+    fun insertPhotos(photos: List<ImageBlock>) {
+        if (photos.isEmpty()) return
+        var d = insertedAtCursor(photos.first())
+        photos.zipWithNext { above, photo -> d = d.insertAfter(above.id, photo) }
+        rearrange(d)
+        focused = photos.last().id
     }
 
     /** Where typing continues at the end of [b], or null for a block you can't type in. */
@@ -359,7 +567,7 @@ private fun NoteEditorContent(
         }
             .drop(1)
             .debounce(300)
-            .collect { latestOnChange(editor.snapshot().encode(), editor.plain()) }
+            .collect { latestOnChange(editor.settle().encode(), editor.plain()) }
     }
 
     val paper = editor.doc.paper
@@ -371,13 +579,15 @@ private fun NoteEditorContent(
         }
         PaperTheme(paper) {
           // The page is at least as tall as the screen, so paper and lines always reach the bottom.
-          BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+          BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { editor.map.window = it }) {
             val pageHeight = maxHeight
+            val scroll = rememberScrollState()
+            DragScroller(editor, scroll)
             Column(
                 Modifier
                     .fillMaxSize()
                     .background(paper.color.argb?.let { Color(it) } ?: Color.Transparent)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .testTag(TAG_NOTE_PAPER),
             ) {
                 header()
@@ -399,6 +609,8 @@ private fun NoteEditorContent(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = pageHeight)
+                        .onGloballyPositioned { editor.map.page = it }
+                        .showDrag(editor, MaterialTheme.colorScheme.primary)
                         .paperLines(paper, lineHeight, pitch, top = 8.dp, marginX = if (paper.margin) 30.dp else null)
                         .padding(start = start, end = 16.dp, top = 8.dp, bottom = 8.dp)
                         .onSizeChanged { editor.pageWidthDp = it.width / editorDensity }
@@ -406,18 +618,24 @@ private fun NoteEditorContent(
                     // On lined paper, text blocks sit flush so they stay on the lines.
                     verticalArrangement = Arrangement.spacedBy(if (lined) 0.dp else 6.dp),
                 ) {
-                    editor.doc.blocks.forEachIndexed { index, block ->
+                    val rows = editor.doc.rows()
+                    val pairs = rows.filter { it.size > 1 }.flatten().mapTo(HashSet()) { it.id }
+                    PageRows(rows.map { it.size }, if (lined) 0.dp else 6.dp) {
+                      editor.doc.blocks.forEachIndexed { index, block ->
                         key(block.id) {
+                          BlockPlace(editor, block.id) {
                             when (block) {
                                 is TextBlock -> TextBlockView(editor, block, placeholder = index == 0 && editor.doc.blocks.size == 1)
                                 is CheckBlock -> CheckBlockView(editor, block)
                                 is TableBlock -> TableBlockView(editor, block, wide)
                                 is ColumnsBlock -> ColumnsBlockView(editor, block, wide)
                                 is DividerBlock -> DividerBlockView(editor, block)
-                                is ImageBlock -> ImageBlockView(editor, block)
+                                is ImageBlock -> ImageBlockView(editor, block, paired = block.id in pairs)
                                 is DrawingBlock -> DrawingBlockView(editor, block)
                             }
+                          }
                         }
+                      }
                     }
                     // Blank space under the note, down to the bottom of the page and a little past it
                     // (so the last line can scroll up from behind the keyboard). Tap it to keep typing.
@@ -433,14 +651,71 @@ private fun NoteEditorContent(
         }
         if (!toolbarAtTop && showToolbar) FormattingBar(editor)
     }
+    editor.cropping?.let { id ->
+        val photo = editor.doc.blocks.firstOrNull { it.id == id } as? ImageBlock
+        if (photo == null) SideEffect { editor.cropping = null }
+        else PhotoCropDialog(
+            photo.file, photo.crop,
+            onDone = { crop -> editor.update(editor.doc.replace(editor.latest(photo).copy(crop = crop))); editor.cropping = null },
+            onCancel = { editor.cropping = null },
+        )
+    }
     editor.sketching?.let { d ->
         DrawingOverlay(editor, d, onDone = { editor.saveDrawing(it) }, onCancel = { editor.sketching = null; editor.eraser = false })
     }
 }
 
+/**
+ * The page's blocks top to bottom, with two small photos in a row laid side by side. One flat
+ * layout (not a Row inside the Column) so a photo keeps its picture when it joins or leaves a pair.
+ */
+@Composable
+private fun PageRows(rows: List<Int>, spacing: Dp, content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { blocks, constraints ->
+        val width = constraints.maxWidth
+        val between = 10.dp.roundToPx()
+        val full = constraints.copy(minWidth = 0, minHeight = 0)
+        val cell = (width * ImageBlock.SMALL).toInt()
+        var next = 0
+        val placed = rows.map { n ->
+            blocks.subList(next, next + n).map { it.measure(if (n == 1) full else full.copy(minWidth = cell, maxWidth = cell)) }.also { next += n }
+        }
+        val gap = spacing.roundToPx()
+        val height = placed.sumOf { row -> row.maxOf { it.height } } + gap * (placed.size - 1).coerceAtLeast(0)
+        layout(width, height) {
+            var y = 0
+            for (row in placed) {
+                var x = if (row.size == 1) 0 else (width - row.sumOf { it.width } - between * (row.size - 1)) / 2
+                for (p in row) { p.placeRelative(x, y); x += p.width + between }
+                y += row.maxOf { it.height } + gap
+            }
+        }
+    }
+}
+
+/** Holds one block: notes where it is for dragging, and follows it when the arrows move it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BlockPlace(editor: DocEditor, id: String, content: @Composable () -> Unit) {
+    val bring = remember { BringIntoViewRequester() }
+    LaunchedEffect(editor.stepped) {
+        if (editor.stepped?.first == id) {
+            withFrameNanos { } // once it's laid out in its new place
+            bring.bringIntoView()
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bring)
+            .onGloballyPositioned { editor.map.blocks[id] = it }
+            .graphicsLayer { alpha = if (editor.drag?.id == id) 0.35f else 1f },
+    ) { content() }
+}
+
 /** Recolours the note's content for its paper; the default paper follows the app theme. */
 @Composable
-private fun PaperTheme(paper: Paper, content: @Composable () -> Unit) {
+internal fun PaperTheme(paper: Paper, content: @Composable () -> Unit) {
     val argb = paper.color.argb
     if (argb == null) {
         content()
@@ -578,6 +853,8 @@ private fun RichArea(
     modifier: Modifier = Modifier,
     /** Called on backspace while the area is empty; return true if handled. */
     onEmptyBackspace: (() -> Boolean)? = null,
+    /** Called on backspace at the very start of an area with words in it; return true if handled. */
+    onStartBackspace: (() -> Boolean)? = null,
     /** Space inside the field (still tappable), e.g. for boxed columns. */
     contentPadding: Dp = 0.dp,
 ) {
@@ -606,14 +883,16 @@ private fun RichArea(
         state = state,
         textStyle = style,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        onTextLayout = { layout = it },
+        onTextLayout = { layout = it; editor.map.layouts[key] = it },
         readOnly = editor.readOnly,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = modifier
             .fillMaxWidth()
             .bringIntoViewRequester(bringIntoView)
-            .onEmptyBackspace({ state.annotatedString.text.isEmpty() }, onEmptyBackspace)
-            .trackFocus(editor, key),
+            .onBackspaceWhen({ state.annotatedString.text.isEmpty() }, onEmptyBackspace)
+            .onBackspaceWhen({ state.annotatedString.text.isNotEmpty() && state.selection == TextRange.Zero }, onStartBackspace)
+            .trackFocus(editor, key)
+            .onGloballyPositioned { editor.map.texts[key] = it },
         decorationBox = { inner ->
             Box(Modifier.padding(contentPadding)) {
                 if (placeholder != null && state.annotatedString.text.isEmpty()) {
@@ -629,18 +908,35 @@ private fun RichArea(
 private fun TextBlockView(editor: DocEditor, block: TextBlock, placeholder: Boolean) {
     val style = richTextStyle(block.kind)
     val hint = if (placeholder) "Start writing" else null
+    val heading = block.kind != TextKind.BODY && block.kind != TextKind.QUOTE
+    LaunchedEffect(heading, editor.focused == block.id) {
+        if (!heading || editor.focused != block.id || editor.readOnly) return@LaunchedEffect
+        val state = editor.rich[block.id] ?: return@LaunchedEffect
+        // Only a line that's just been typed: the text got longer and ends in a new, empty line.
+        var before = state.annotatedString.text.length
+        snapshotFlow { state.annotatedString.text.length to state.selection }.collect { (length, _) ->
+            val grew = length > before
+            before = length
+            if (grew) editor.leaveHeading(block.id)
+        }
+    }
     if (block.kind == TextKind.QUOTE) {
         // Bar drawn behind rather than measured, so the rich editor never gets intrinsic measuring.
         val bar = MaterialTheme.colorScheme.primary
         RichArea(
             editor, block.id, style, hint,
             onEmptyBackspace = { editor.backspaceEmpty(editor.latest(block)) },
+            onStartBackspace = { editor.joinAbove(block.id) },
             modifier = Modifier
                 .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
                 .padding(start = 15.dp),
         )
     } else {
-        RichArea(editor, block.id, style, hint, onEmptyBackspace = { editor.backspaceEmpty(editor.latest(block)) })
+        RichArea(
+            editor, block.id, style, hint,
+            onEmptyBackspace = { editor.backspaceEmpty(editor.latest(block)) },
+            onStartBackspace = { editor.joinAbove(block.id) },
+        )
     }
 }
 
@@ -722,10 +1018,10 @@ private fun CheckBlockView(editor: DocEditor, block: CheckBlock) {
     }
 }
 
-/** Runs [onBackspace] when backspace is pressed while [isEmpty]; other keys pass through. */
-private fun Modifier.onEmptyBackspace(isEmpty: () -> Boolean, onBackspace: (() -> Boolean)?): Modifier =
+/** Runs [onBackspace] when backspace is pressed while [applies]; other keys pass through. */
+private fun Modifier.onBackspaceWhen(applies: () -> Boolean, onBackspace: (() -> Boolean)?): Modifier =
     if (onBackspace == null) this else onPreviewKeyEvent { e ->
-        e.type == KeyEventType.KeyDown && e.key == Key.Backspace && isEmpty() && onBackspace()
+        e.type == KeyEventType.KeyDown && e.key == Key.Backspace && applies() && onBackspace()
     }
 
 @Composable
@@ -831,10 +1127,11 @@ private fun ColumnsBlockView(editor: DocEditor, block: ColumnsBlock, wide: Boole
 @Composable
 private fun DividerBlockView(editor: DocEditor, block: DividerBlock) {
     val selected = editor.focused == block.id
+    val focus = LocalFocusManager.current
     Box(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = !editor.readOnly) { editor.focused = block.id }
+            .clickable(enabled = !editor.readOnly) { focus.clearFocus(); editor.focused = block.id }
             .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
             .padding(vertical = 12.dp)
     ) {

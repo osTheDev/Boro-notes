@@ -10,6 +10,7 @@ import com.boro.notes.data.IdeaKind
 import com.boro.notes.data.IdeaRepository
 import com.boro.notes.studio.Collage
 import com.boro.notes.studio.CollageItem
+import com.boro.notes.studio.PaintRef
 import com.boro.notes.studio.SketchPad
 import com.boro.notes.studio.StudioJson
 import kotlinx.coroutines.Job
@@ -22,6 +23,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** A new Paint picture's size in pixels (3:4 like a sketch pad). */
+const val PAINT_W = 720
+const val PAINT_H = 960
 
 /** The idea open in the sketch pad or collage editor, with its decoded content. */
 data class IdeaDraft(
@@ -72,6 +77,39 @@ class IdeasViewModel(private val repo: IdeaRepository) : ViewModel() {
         viewModelScope.launch {
             val id = repo.create(idea)
             load(id)
+        }
+    }
+
+    /** Starts a Paint picture [w] × [h] pixels; its pixels are saved to a PNG by the paint screen. */
+    fun createPaint(w: Int = PAINT_W, h: Int = PAINT_H) {
+        leaveCurrent()
+        val ref = PaintRef("paint-${java.util.UUID.randomUUID()}.png", w, h)
+        val pad = SketchPad(paint = ref, padW = 1f, padH = h.toFloat() / w)
+        val idea = Idea(kind = IdeaKind.SKETCH, content = StudioJson.encode(pad), collection = _collection.value)
+        viewModelScope.launch {
+            val id = repo.create(idea)
+            load(id)
+        }
+    }
+
+    /** The open picture was painted on: it's no longer blank, so leaving keeps it. */
+    fun paintTouched() {
+        val p = _open.value?.pad?.paint ?: return
+        if (p.rev == 0) changePad(record = false) { it.copy(paint = p.copy(rev = 1)) }
+    }
+
+    /**
+     * Writes picture [ideaId]'s PNG ([w] × [h] px on [bg]) with [write], off the main thread and
+     * even after the screen has closed, then bumps its revision so thumbnails show the new pixels.
+     */
+    fun savePaint(ideaId: Long, w: Int, h: Int, bg: Long, write: suspend () -> Boolean) {
+        viewModelScope.launch {
+            if (!kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { write() }) return@launch
+            val bump = { pad: SketchPad ->
+                pad.paint?.let { p -> pad.copy(paint = p.copy(w = w, h = h, bg = bg, rev = p.rev + 1), padW = 1f, padH = h.toFloat() / w) } ?: pad
+            }
+            if (_open.value?.idea?.id == ideaId) changePad(record = false, change = bump)
+            else repo.update(ideaId) { it.copy(content = StudioJson.encode(bump(StudioJson.pad(it.content)))) }
         }
     }
 
