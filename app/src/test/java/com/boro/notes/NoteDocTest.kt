@@ -11,6 +11,7 @@ import com.boro.notes.notes.NoteDoc
 import com.boro.notes.notes.PaperPattern
 import com.boro.notes.notes.PaperColor
 import com.boro.notes.notes.Paper
+import com.boro.notes.notes.PhotoCrop
 import com.boro.notes.notes.Spot
 import com.boro.notes.notes.TableBlock
 import com.boro.notes.notes.TextBlock
@@ -191,5 +192,64 @@ class NoteDocTest {
         assertTrue(back.blocks.last() is TextBlock)
         assertTrue(doc.plainText().contains("Moss"))
         assertTrue(doc.plainText().contains("Leaf"))
+    }
+
+    private val three = NoteDoc(listOf(TextBlock("t", "<p>One</p><p>Two</p><p>Three</p>")))
+
+    @Test
+    fun oneLineTakesAStyleAndGivesItBack() {
+        val (doc, line) = three.restyle("t", 1, 1, TextKind.HEADING)!!
+        assertEquals(listOf("One", "Two", "Three"), doc.sketch())
+        assertEquals(listOf(TextKind.BODY, TextKind.HEADING, TextKind.BODY), doc.blocks.map { (it as TextBlock).kind })
+        assertEquals("t", doc.blocks[1].id)
+        assertEquals(0, line)
+
+        val (back, at) = doc.restyle("t", 0, 0, TextKind.BODY)!!
+        assertEquals(listOf("One|Two|Three"), back.sketch())
+        assertEquals("t", back.blocks.single().id)
+        assertEquals(1, at)
+        assertEquals(null, back.restyle("t", 0, 0, TextKind.BODY))
+    }
+
+    @Test
+    fun blankLinesAroundARestyledLineAreKept() {
+        val doc = NoteDoc(listOf(TextBlock("t", "<p>One</p><br><p>Two</p><br><p>Three</p>"))).restyle("t", 2, 2, TextKind.TITLE)!!.first
+        assertEquals(listOf("One", "", "Two", "_|Three"), doc.sketch())
+        val back = doc.restyle("t", 0, 0, TextKind.BODY)!!.first
+        assertEquals(listOf("One|_|Two|_|Three"), back.sketch())
+    }
+
+    @Test
+    fun deletingAPhotoClosesUpTheText() {
+        val doc = NoteDoc(listOf(TextBlock("a", "<p>One</p>"), photo, TextBlock("b", "<p>Two</p>")))
+        assertEquals(listOf("One|Two"), doc.delete("photo").sketch())
+    }
+
+    @Test
+    fun textJoinsTheTextAbove() {
+        val doc = NoteDoc(listOf(TextBlock("a", "<p>Head</p>", TextKind.HEADING), TextBlock("b", "<p>Body</p>")))
+        val (joined, line) = doc.joinUp("b")!!
+        assertEquals(listOf("Head|Body"), joined.sketch())
+        assertEquals("b", joined.blocks.single().id)
+        assertEquals(1, line)
+        assertEquals(null, doc.joinUp("a"))
+    }
+
+    @Test
+    fun photosCropTurnAndSave() {
+        val crop = PhotoCrop().drag(0, 0.25f, 0.5f)
+        assertEquals(PhotoCrop(0.25f, 0.5f, 1f, 1f), crop)
+        // The frame moves whole and stops at the photo's edge.
+        assertEquals(PhotoCrop(0f, 0f, 0.75f, 0.5f), crop.drag(4, -1f, -1f))
+        // The bottom right part is at the bottom left once turned clockwise.
+        assertEquals(PhotoCrop(0f, 0.25f, 0.5f, 1f), crop.turned())
+        assertEquals(crop, crop.turned().turned().turned().turned())
+        assertEquals(PhotoCrop(0.25f, 0f, 0.75f, 1f), PhotoCrop.shaped(1f, 2f))
+
+        val saved = NoteDoc(listOf(photo.copy(crop = crop), TextBlock("t")))
+        assertEquals(saved, NoteDoc.load(saved.encode(), ""))
+        assertEquals(0.4f, ImageBlock.snapWidth(0.42f))
+        assertEquals(0.5f, ImageBlock.snapWidth(0.5f))
+        assertEquals(1f, ImageBlock.snapWidth(1.4f))
     }
 }

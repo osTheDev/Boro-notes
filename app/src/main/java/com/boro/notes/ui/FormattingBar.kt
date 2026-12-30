@@ -24,7 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixNormal
@@ -74,7 +77,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,6 +94,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -160,9 +168,13 @@ internal fun FormattingBar(
     // Photos come from the system photo picker (no storage permission needed) and are copied in.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            importImage(context, uri)?.let { insert(ImageBlock(NoteDoc.newId(), it)) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val files = uris.mapNotNull { importImage(context, it) }
+            // Several at once come in small, so they lie side by side instead of filling pages.
+            val width = if (files.size > 1) ImageBlock.SMALL else 1f
+            focusManager.clearFocus()
+            editor.insertPhotos(files.map { ImageBlock(NoteDoc.newId(), it, width = width) })
         }
     }
 
@@ -201,6 +213,11 @@ internal fun FormattingBar(
                 ) { showPill() }
             } else {
             val tools: @Composable () -> Unit = {
+              // First and always there, whatever is selected.
+              ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
+                  ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", "format-undo", enabled = editor.canUndo) { editor.undo() }
+                  ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", "format-redo", enabled = editor.canRedo) { editor.redo() }
+              }
               if (rich != null) {
                 // Text: paragraph style, B I U S, colour, highlight.
                 ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
@@ -211,7 +228,7 @@ internal fun FormattingBar(
                                 enabled = focusedBlock is TextBlock,
                                 trailingIcon = { if ((focusedBlock as? TextBlock)?.kind == kind) Icon(Icons.Filled.Check, null) },
                                 onClick = {
-                                    (focusedBlock as? TextBlock)?.let { editor.update(editor.doc.replace(editor.latest(it).copy(kind = kind))) }
+                                    editor.restyle(kind)
                                     close()
                                 },
                             )
@@ -298,8 +315,9 @@ internal fun FormattingBar(
                 }
                 // Page look.
                 ToolGroup(cs.surfaceVariant, cs.onSurfaceVariant) {
-                    ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) { close ->
-                        PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)); close() }
+                    ToolMenu(Icons.Filled.Palette, "Page style", "format-page", accent = editor.doc.paper.color.argb?.let { Color(it) }) {
+                        // Stays open, so colour, lines and margin can be tried together.
+                        PageMenu(editor.doc.paper) { editor.update(editor.doc.copy(paper = it)) }
                     }
                 }
               }
@@ -368,10 +386,23 @@ private fun BlockTools(editor: DocEditor, block: Block, label: Boolean) {
         }
         if (block is ImageBlock) {
             val img = { editor.latest(block) }
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            var turning by remember { mutableStateOf(false) }
             ToolGroup(cs.tertiaryContainer, cs.onTertiaryContainer) {
                 listOf("Small" to 0.4f, "Half" to 0.6f, "Full" to 1f).forEach { (name, w) ->
                     ChipTool(name, "image-${name.lowercase()}", selected = img().width == w) {
                         editor.update(editor.doc.replace(img().copy(width = w)))
+                    }
+                }
+            }
+            ToolGroup(cs.primaryContainer, cs.onPrimaryContainer) {
+                ToolButton(Icons.Filled.Crop, "Crop", "image-crop", selected = img().crop != null) { editor.cropping = block.id }
+                ToolButton(Icons.AutoMirrored.Filled.RotateRight, "Turn", "image-turn", enabled = !turning) {
+                    turning = true
+                    scope.launch {
+                        rotateStoredImage(context, img().file, clockwise = true)?.let { editor.update(editor.doc.replace(img().turned(it))) }
+                        turning = false
                     }
                 }
             }
@@ -394,8 +425,7 @@ private fun BlockTools(editor: DocEditor, block: Block, label: Boolean) {
         }
         ToolGroup(cs.errorContainer, cs.onErrorContainer) {
             ToolButton(Icons.Filled.Delete, "Delete $name", "block-delete") {
-                editor.update(editor.doc.remove(block.id))
-                editor.focused = null
+                editor.delete(block.id)
             }
         }
     }
@@ -585,8 +615,32 @@ internal fun ToolMenu(
     content: @Composable (close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    // While typing, the keyboard leaves a menu so little room that it opens cut off and has to be
+    // scrolled. So the keyboard goes down first, the menu opens whole, and closing it brings the
+    // keyboard back.
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val keyboardHeight = rememberKeyboardHeight()
+    var typing by remember { mutableStateOf(false) }
+    fun close() {
+        open = false
+        if (!typing) return
+        typing = false
+        scope.launch {
+            delay(120) // the menu's window has to be gone before the page can ask for the keyboard
+            keyboard?.show()
+        }
+    }
     Box {
-        ToolButton(icon, description, tag, enabled = enabled, selected = open, accent = accent) { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) { content { open = false } }
+        ToolButton(icon, description, tag, enabled = enabled, selected = open, accent = accent) {
+            if (keyboardHeight() == 0) open = true
+            else scope.launch {
+                typing = true
+                keyboard?.hide()
+                withTimeoutOrNull(600) { snapshotFlow { keyboardHeight() }.first { it == 0 } }
+                open = true
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = ::close) { content(::close) }
     }
 }

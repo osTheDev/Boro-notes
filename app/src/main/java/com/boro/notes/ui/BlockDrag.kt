@@ -24,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
@@ -114,6 +115,7 @@ internal class PageMap {
 @Composable
 internal fun Modifier.dragToMove(editor: DocEditor, id: String, ghost: () -> ImageBitmap? = { null }): Modifier {
     val haptics = LocalHapticFeedback.current
+    val focus = LocalFocusManager.current
     val picture by rememberUpdatedState(ghost)
     val here = remember { arrayOfNulls<LayoutCoordinates>(1) }
     DisposableEffect(editor, id) { onDispose { if (editor.drag?.id == id) editor.drag = null } }
@@ -129,7 +131,11 @@ internal fun Modifier.dragToMove(editor: DocEditor, id: String, ghost: () -> Ima
                     follow(it)
                 },
                 onDrag = { change, _ -> change.consume(); follow(change.position) },
-                onDragEnd = { editor.endDrag() },
+                onDragEnd = {
+                    // The words let go of the cursor, so the next tap on them brings their tools back.
+                    focus.clearFocus()
+                    editor.endDrag()
+                },
                 onDragCancel = { editor.drag = null },
             )
         }
