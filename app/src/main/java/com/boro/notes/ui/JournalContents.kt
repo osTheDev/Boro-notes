@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,6 +190,8 @@ internal fun OutlineList(
     onAddPage: (heading: Int) -> Unit,
     onArrange: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
+    /** Colour of the date stamps, which carry white text. */
+    stamp: Color = accent,
     /** Off in read only: just the list, nothing to change. */
     editable: Boolean = true,
     /** Pages carry a date stamp and first line (the dated list) rather than their page number. */
@@ -200,7 +204,10 @@ internal fun OutlineList(
     var dragKey by remember { mutableStateOf<String?>(null) }
     var pointerY by remember { mutableFloatStateOf(0f) }
     var grab by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(entries) { moved = null; dragKey = null }
+    // Room above and below while the chapters are folded, so the held one stays under the finger.
+    var padTop by remember { mutableFloatStateOf(0f) }
+    var padBottom by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(entries) { moved = null; dragKey = null; padTop = 0f; padBottom = 0f }
     val rows = moved ?: remember(entries) { BookOutline.rows(entries, foldChapters = false) }
     val numbers = remember(rows) { BookOutline.numbers(rows.flatten()) }
     val current by rememberUpdatedState(entries)
@@ -217,9 +224,10 @@ internal fun OutlineList(
         val info = list.layoutInfo
         // Wait for the last move to be laid out before judging the next one.
         if (from < 0 || info.totalItemsCount != order.size || info.visibleItemsInfo.none { it.key == dragKey && it.index == from }) return
-        val over = info.visibleItemsInfo.lastOrNull { it.offset <= pointerY } ?: info.visibleItemsInfo.first()
+        val y = pointerY - padTop
+        val over = info.visibleItemsInfo.lastOrNull { it.offset <= y } ?: info.visibleItemsInfo.first()
         val middle = over.offset + over.size / 2f
-        if (over.index > from && pointerY < middle || over.index < from && pointerY > middle) return
+        if (over.index > from && y < middle || over.index < from && y > middle) return
         // A chapter lands between chapters, never among the pages that open the book.
         val first = if (order[from].first().chapter != null) order.indexOfFirst { it.first().chapter != null } else 0
         val to = over.index.coerceAtLeast(first)
@@ -229,6 +237,21 @@ internal fun OutlineList(
             list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
         }
         moved = order.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    // A quick drag can outrun the layout, so catch up with the finger as soon as it's settled.
+    LaunchedEffect(dragKey) { if (dragKey != null) snapshotFlow { list.layoutInfo }.collect { settle() } }
+
+    /** Folds the chapters up around the one held at [top], rather than letting it jump away from the finger. */
+    fun fold(key: String, top: Float) {
+        val folded = BookOutline.rows(current, foldChapters = true)
+        val at = folded.indexOfFirst { it.first().key == key }
+        val sizes = list.layoutInfo.visibleItemsInfo.associate { it.key to it.size }
+        val above = folded.take(at).sumOf { row -> sizes[row.first().key] ?: gripPx.toInt() }
+        padTop = (top - above).coerceAtLeast(0f)
+        padBottom = if (padTop > 0f) 0f else list.layoutInfo.viewportSize.height / 2f
+        moved = folded
+        list.requestScrollToItem(at, (padTop - top).toInt())
     }
 
     // Held near the top or bottom, the list scrolls along.
@@ -273,7 +296,7 @@ internal fun OutlineList(
                                 if (abs(change.position.y - y) < viewConfiguration.touchSlop) continue
                                 val entry = current.firstOrNull { it.key == row.key } ?: break
                                 grab = y - row.offset
-                                moved = BookOutline.rows(current, foldChapters = entry.chapter != null)
+                                if (entry.chapter != null) fold(entry.key, row.offset.toFloat()) else moved = BookOutline.rows(current, foldChapters = false)
                                 dragKey = entry.key
                             }
                             // The book changed underneath (moved was reset): let go.
@@ -290,12 +313,20 @@ internal fun OutlineList(
                                 arrange(order.map { it.key })
                             }
                         }
+                        if (order != null && (padTop > 0f || padBottom > 0f)) {
+                            // Unfolding again: the chapter stays where it was let go.
+                            val at = order.indexOfFirst { it.key == dragKey }
+                            if (at >= 0) list.requestScrollToItem(at, (grab - pointerY).toInt())
+                        }
+                        padTop = 0f
+                        padBottom = 0f
                         dragKey = null
                         sorting(false)
                     }
                 }
             },
         state = list,
+        contentPadding = with(LocalDensity.current) { PaddingValues(top = padTop.toDp(), bottom = padBottom.toDp()) },
     ) {
         itemsIndexed(rows, key = { _, row -> row.first().key }) { index, row ->
             val entry = row.first()
@@ -306,7 +337,7 @@ internal fun OutlineList(
                     .graphicsLayer {
                         if (dragged) {
                             val at = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.key }?.offset
-                            if (at != null) translationY = pointerY - grab - at
+                            if (at != null) translationY = pointerY - padTop - grab - at
                             shadowElevation = 6.dp.toPx()
                         }
                     }
@@ -327,7 +358,7 @@ internal fun OutlineList(
                     HeadingRow(entry, row.count { it.page != null }.takeIf { row.size > 1 }, empty && dragKey == null, ink, accent, editable, onHeading, onAddPage)
                 } else if (page != null) {
                     PageRow(
-                        entry, page, titleOf(page), numbers[page.id] ?: 0, page.id in showing, indent, ink, accent, editable, dates,
+                        entry, page, titleOf(page), numbers[page.id] ?: 0, page.id in showing, indent, ink, accent, stamp, editable, dates,
                         onOpen = { onOpen(page.id) },
                         onStart = if (headed || entry.kind != null) null else ({ onHeading(HeadingEdit(page = page.id)) }),
                     )
@@ -404,6 +435,7 @@ private fun PageRow(
     indent: androidx.compose.ui.unit.Dp,
     ink: Color,
     accent: Color,
+    stamp: Color,
     editable: Boolean,
     dates: Boolean,
     onOpen: () -> Unit,
@@ -425,7 +457,7 @@ private fun PageRow(
             Icon(kind.icon(), null, tint = accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
         } else if (dates) {
-            DateStamp(date, accent)
+            DateStamp(date, stamp)
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {

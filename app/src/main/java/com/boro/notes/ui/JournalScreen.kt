@@ -1066,6 +1066,7 @@ private fun PageList(
             onAddPage = { id -> onAdded(); vm.addPage(id, single = true) },
             onArrange = vm::arrange,
             modifier = Modifier.weight(1f),
+            stamp = cloth,
             dates = true,
         )
     }
