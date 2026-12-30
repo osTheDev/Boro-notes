@@ -212,7 +212,7 @@ private fun DesignsContent(
             when (tab) {
                 StudioTab.DESIGNS -> DesignGrid(designsVm, Modifier.weight(1f), views[tab.name])
                 StudioTab.PATTERN -> PatternComingSoon(Modifier.weight(1f))
-                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f), views[tab.name])
+                StudioTab.SKETCH -> SketchBoard(ideasVm, designs, Modifier.weight(1f), views[tab.name], profile = designsVm.profiles.collectAsStateWithLifecycle().value.firstOrNull())
                 StudioTab.PROJECTS -> ProjectsList(projectsVm, Modifier.weight(1f), views[tab.name])
             }
         }

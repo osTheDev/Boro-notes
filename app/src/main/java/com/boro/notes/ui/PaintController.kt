@@ -13,7 +13,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.boro.notes.paint.FabricInk
 import com.boro.notes.paint.IRect
 import com.boro.notes.paint.Mask
+import com.boro.notes.paint.OutlineMask
 import com.boro.notes.paint.PPt
+import com.boro.notes.paint.PaintOutline
 import com.boro.notes.paint.PaintGeometry
 import com.boro.notes.paint.PaintHistory
 import com.boro.notes.paint.PaintShape
@@ -24,6 +26,7 @@ import com.boro.notes.paint.Tip
 import com.boro.notes.sketch.Pt
 import com.boro.notes.studio.FABRICS
 import com.boro.notes.studio.Pad
+import com.boro.notes.studio.PaintRef
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.floor
@@ -74,11 +77,17 @@ class PaintController(
     initial: Raster,
     /** Canvas background: what the eraser paints and what grows into new canvas. */
     bg: Int,
+    outline: PaintOutline? = null,
+    private val onOutline: (PaintOutline) -> Unit = {},
     private val onChange: () -> Unit,
 ) {
     var raster: Raster by mutableStateOf(initial)
         private set
-    private var bitmap: Bitmap = Bitmap.createBitmap(raster.w, raster.h, Bitmap.Config.ARGB_8888).also { it.setPixels(raster.px, 0, raster.w, 0, 0, raster.w, raster.h) }
+    /** The garment outline locked under the paint, or null for a plain canvas. It's never in [raster]. */
+    var outline: PaintOutline? by mutableStateOf(outline)
+        private set
+    private var outlineMask: OutlineMask? = outline?.let { OutlineMask(it, initial.w, initial.h) }
+    private var bitmap: Bitmap = freshBitmap()
     var image: ImageBitmap by mutableStateOf(bitmap.asImageBitmap())
         private set
     /** Bumped whenever pixels change, so the canvas redraws. */
@@ -91,6 +100,27 @@ class PaintController(
         private set
 
     var bg by mutableStateOf(bg)
+        private set
+
+    /** Changes the background for the eraser and new canvas; what's already there keeps its colour. */
+    fun changeBackground(argb: Int) {
+        bg = argb
+        // The outline shows through every background the canvas has had.
+        val ground = argb.toLong() and 0xFFFFFFFFL
+        outline?.let { o -> if (ground !in o.grounds) changeOutline { it.copy(grounds = it.grounds + ground) } }
+    }
+
+    fun changeOutline(change: (PaintOutline) -> PaintOutline) {
+        val next = change(outline ?: return)
+        if (next == outline) return
+        outline = next
+        outlineMask = OutlineMask(next, raster.w, raster.h)
+        show(raster.full)
+        onOutline(next)
+    }
+
+    /** The picture as it looks, outline and all, for sharing. */
+    fun flattened(): IntArray = outlineMask?.compose(raster, raster.full) ?: raster.px.copyOf()
 
     // ---- Tools and their settings ----
     var tool by mutableStateOf(PaintTool.PENCIL)
@@ -178,15 +208,22 @@ class PaintController(
     fun show(r: IRect?) {
         val c = (r ?: return).clip(raster.w, raster.h)
         if (c.isEmpty) return
-        bitmap.setPixels(raster.px, c.t * raster.w + c.l, raster.w, c.l, c.t, c.w, c.h)
+        val mask = outlineMask
+        if (mask == null) bitmap.setPixels(raster.px, c.t * raster.w + c.l, raster.w, c.l, c.t, c.w, c.h)
+        else bitmap.setPixels(mask.compose(raster, c), 0, c.w, c.l, c.t, c.w, c.h)
         version++
     }
 
     private fun replaceRaster(next: Raster) {
         raster = next
-        bitmap = Bitmap.createBitmap(next.w, next.h, Bitmap.Config.ARGB_8888).also { it.setPixels(next.px, 0, next.w, 0, 0, next.w, next.h) }
+        outlineMask = outline?.let { OutlineMask(it, next.w, next.h) }
+        bitmap = freshBitmap()
         image = bitmap.asImageBitmap()
         version++
+    }
+
+    private fun freshBitmap(): Bitmap = Bitmap.createBitmap(raster.w, raster.h, Bitmap.Config.ARGB_8888).also {
+        it.setPixels(flattened(), 0, raster.w, 0, 0, raster.w, raster.h)
     }
 
     private fun committed() {
@@ -284,7 +321,10 @@ class PaintController(
         PaintTool.SELECT -> selectSession(p)
     }
 
-    private fun mirrored(p: PPt) = PPt(raster.w - p.x, p.y)
+    /** Where Mirror folds: the garment's centre, or the middle of the canvas. */
+    val mirrorX: Float get() = outline?.axis ?: (raster.w / 2f)
+
+    private fun mirrored(p: PPt) = PPt(2 * mirrorX - p.x, p.y)
 
     private inner class PenSession(start: PPt, val size: Int, val tip: Tip, val colour: Int, val straightenable: Boolean) : PaintSession {
         private val pts = arrayListOf(start)
@@ -361,7 +401,7 @@ class PaintController(
         finishPending()
         history.begin(raster)
         val fabric = FABRICS.getOrNull(fillFabric)?.let { f -> FabricInk(f.base.toInt(), f.stripe?.toInt()) }
-        val d = raster.flood(p.x.ix(), p.y.ix(), primary, tolerance, fabric)
+        val d = raster.flood(p.x.ix(), p.y.ix(), primary, tolerance, fabric, outlineMask?.walls)
         history.end(raster, d)
         show(d)
         if (!d.isEmpty) committed()
@@ -605,6 +645,13 @@ class PaintController(
             val px = IntArray(decoded.width * decoded.height)
             decoded.getPixels(px, 0, decoded.width, 0, 0, decoded.width, decoded.height)
             return Raster(decoded.width, decoded.height, px)
+        }
+
+        /** A saved picture as it looks, with its outline laid in, for thumbnails. */
+        fun picture(context: Context, ref: PaintRef): ImageBitmap {
+            val r = load(fileFor(context, ref.file), ref.w, ref.h, ref.bg.toInt())
+            val px = ref.outline?.let { OutlineMask(it, r.w, r.h).compose(r, r.full) } ?: r.px
+            return Bitmap.createBitmap(px, r.w, r.h, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
 
         /** Writes [px] as a PNG, via a temporary file so a half-written picture never replaces a good one. */

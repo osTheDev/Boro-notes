@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.ChangeHistory
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CropFree
@@ -111,6 +112,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.boro.notes.paint.OutlinePlace
 import com.boro.notes.paint.PPt
 import com.boro.notes.paint.PaintShape
 import com.boro.notes.paint.Patch
@@ -177,7 +179,7 @@ fun PaintScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>)
     LaunchedEffect(id) {
         val bg = ref.bg.toInt()
         val raster = withContext(Dispatchers.IO) { PaintController.load(file, ref.w, ref.h, bg) }
-        ctrl = PaintController(raster, bg) { edits++; vm.paintTouched() }
+        ctrl = PaintController(raster, bg, ref.outline, onOutline = vm::setPaintOutline) { edits++; vm.paintTouched() }
     }
 
     fun save() {
@@ -218,7 +220,7 @@ fun PaintScreen(draft: IdeaDraft, vm: IdeasViewModel, collections: List<String>)
                         SendToTvDialog(draft.idea.title, tvAlbums, onSend = { caption, album, show ->
                             c.finishPending()
                             val r = c.raster
-                            val px = r.px.copyOf()
+                            val px = c.flattened()
                             val (w, h, bg) = Triple(r.w, r.h, c.bg)
                             scope.launch {
                                 val upload = withContext(Dispatchers.Default) { paintingForTv(px, w, h, bg) }
@@ -343,6 +345,23 @@ private fun PaintRibbon(c: PaintController) {
                 ActionRow(Icons.Filled.SelectAll, "Select all", "paint-select-all") { close(); c.selectAll() }
             }
         }
+        c.outline?.let { o ->
+            ToolGroup(cs.surfaceContainerHighest, cs.onSurface) {
+                ToolPopup(Icons.Filled.Checkroom, "Garment outline", "paint-outline") { _ ->
+                    Hint("${o.name}. Locked: painting and erasing never change it.")
+                    PopupSection("Show it") {
+                        ChoiceChips(OutlinePlace.entries.map { it.label }, o.place.ordinal, "paint-outline-place") { i -> c.changeOutline { it.copy(place = OutlinePlace.entries[i]) } }
+                    }
+                    if (o.place != OutlinePlace.HIDDEN) {
+                        PopupSection("Lines") {
+                            ChoiceChips(listOf("Clear", "Faint"), if (o.faint) 1 else 0, "paint-outline-faint") { i -> c.changeOutline { it.copy(faint = i == 1) } }
+                        }
+                        ToggleRow("Stitching and buttons", null, o.details, "paint-outline-details") { on -> c.changeOutline { it.copy(details = on) } }
+                        ToggleRow("Fill stops at the seams", "The paint bucket fills one panel at a time", o.stopsFill, "paint-outline-walls") { on -> c.changeOutline { it.copy(stopsFill = on) } }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -378,7 +397,7 @@ private fun CanvasCog(c: PaintController, title: String, onBackground: () -> Uni
         Hint("Growing adds background on the right and bottom; shrinking crops from there. Undo puts it back.")
         PopupSection("Background") {
             ChoiceChips(BACKGROUNDS.map { it.first }, BACKGROUNDS.indexOfFirst { it.second.toInt() == c.bg }, "paint-bg") {
-                c.bg = BACKGROUNDS[it].second.toInt()
+                c.changeBackground(BACKGROUNDS[it].second.toInt())
                 onBackground()
             }
         }
@@ -393,7 +412,7 @@ private fun CanvasCog(c: PaintController, title: String, onBackground: () -> Uni
             close()
             c.finishPending()
             val r = c.raster
-            val px = r.px.copyOf()
+            val px = c.flattened()
             scope.launch { sharePng(context, px, r.w, r.h, title) }
         }
         ActionRow(Icons.Filled.DeleteSweep, "Clear canvas", "paint-cog-clear") { close(); c.clearCanvas() }
@@ -478,7 +497,7 @@ private fun PaintCanvas(c: PaintController, modifier: Modifier) {
                     }
                     val dash = PathEffect.dashPathEffect(floatArrayOf(6 * density / s, 4 * density / s))
                     if (c.mirror && c.tool in setOf(PaintTool.PENCIL, PaintTool.BRUSH, PaintTool.SPRAY, PaintTool.ERASER)) {
-                        drawLine(Color(0xFF2E4A7D).copy(alpha = 0.45f), Offset(r.w / 2f, 0f), Offset(r.w / 2f, r.h.toFloat()), 1.5f * density / s, pathEffect = dash)
+                        drawLine(Color(0xFF2E4A7D).copy(alpha = 0.45f), Offset(c.mirrorX, 0f), Offset(c.mirrorX, r.h.toFloat()), 1.5f * density / s, pathEffect = dash)
                     }
                     c.floating?.let { f ->
                         drawImage(f.image, srcOffset = IntOffset.Zero, srcSize = IntSize(f.patch.w, f.patch.h), dstOffset = IntOffset(f.ix, f.iy), dstSize = IntSize(f.iw, f.ih), filterQuality = FilterQuality.None)

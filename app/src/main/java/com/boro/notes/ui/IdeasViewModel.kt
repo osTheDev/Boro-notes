@@ -8,6 +8,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.boro.notes.data.Idea
 import com.boro.notes.data.IdeaKind
 import com.boro.notes.data.IdeaRepository
+import com.boro.notes.paint.OutlinedCanvas
+import com.boro.notes.paint.PaintOutline
 import com.boro.notes.studio.Collage
 import com.boro.notes.studio.CollageItem
 import com.boro.notes.studio.PaintRef
@@ -81,9 +83,14 @@ class IdeasViewModel(private val repo: IdeaRepository) : ViewModel() {
     }
 
     /** Starts a Paint picture [w] × [h] pixels; its pixels are saved to a PNG by the paint screen. */
-    fun createPaint(w: Int = PAINT_W, h: Int = PAINT_H) {
+    fun createPaint(w: Int = PAINT_W, h: Int = PAINT_H) = startPaint(w, h, null)
+
+    /** Starts a Paint picture with a garment outline locked under it. */
+    fun createPaint(canvas: OutlinedCanvas) = startPaint(canvas.w, canvas.h, canvas.outline)
+
+    private fun startPaint(w: Int, h: Int, outline: PaintOutline?) {
         leaveCurrent()
-        val ref = PaintRef("paint-${java.util.UUID.randomUUID()}.png", w, h)
+        val ref = PaintRef("paint-${java.util.UUID.randomUUID()}.png", w, h, outline = outline)
         val pad = SketchPad(paint = ref, padW = 1f, padH = h.toFloat() / w)
         val idea = Idea(kind = IdeaKind.SKETCH, content = StudioJson.encode(pad), collection = _collection.value)
         viewModelScope.launch {
@@ -95,8 +102,15 @@ class IdeasViewModel(private val repo: IdeaRepository) : ViewModel() {
     /** The open picture was painted on: it's no longer blank, so leaving keeps it. */
     fun paintTouched() {
         val p = _open.value?.pad?.paint ?: return
-        if (p.rev == 0) changePad(record = false) { it.copy(paint = p.copy(rev = 1)) }
+        if (p.rev != 0) return
+        changePad(record = false) { it.copy(paint = p.copy(rev = 1)) }
+        // Named after its garment, unless you already named it.
+        if (p.outline != null && _open.value?.idea?.title.isNullOrBlank()) rename(p.outline.name)
     }
+
+    /** How the locked garment outline of the open picture shows. */
+    fun setPaintOutline(outline: PaintOutline) =
+        changePad(record = false) { pad -> pad.paint?.let { pad.copy(paint = it.copy(outline = outline)) } ?: pad }
 
     /**
      * Writes picture [ideaId]'s PNG ([w] × [h] px on [bg]) with [write], off the main thread and
