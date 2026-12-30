@@ -589,6 +589,13 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
     var activeSide by remember { mutableStateOf("left") }
     val focusedSide = listOf("left", "right").firstOrNull { editors[it]?.focused != null }
     if (focusedSide != null && focusedSide != activeSide) SideEffect { activeSide = focusedSide }
+    // A tap anywhere on a page makes it the one being worked on: the bar crosses to the other one.
+    // The page left behind lets go of what was selected, or it would hold on to the bar.
+    fun workOn(side: String) {
+        if (side == activeSide) return
+        editors[activeSide]?.focused = null
+        activeSide = side
+    }
     var heading by remember { mutableStateOf<HeadingEdit?>(null) }
     val outline by vm.outline.collectAsStateWithLifecycle()
     // A row being dragged in the contents isn't a page turn either.
@@ -672,7 +679,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                             val delta = change.position - change.previousPosition
                             dx += delta.x
                             dy += delta.y
-                            // A photo being dragged around the page isn't a page turn.
+                            // A photo being dragged or resized isn't a page turn.
                             if (sorting || editors.values.any { it.handling }) continue
                             if (!turning && abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) turning = true
                             if (turning) change.consume()
@@ -700,6 +707,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
                 } else {
                     SpreadPage(
                         vm, left, if (left != null) stateOf(left) else null, "left", ink, reading, outline, pages, ::stateOf, cloth,
+                        onTap = { workOn("left") },
                         onEditor = { editors["left"] = it },
                         onDelete = { confirmDelete = it },
                         leading = {
@@ -732,6 +740,7 @@ private fun BookSpread(vm: JournalViewModel, book: Journal, pages: List<JournalP
             Box(Modifier.weight(1f).fillMaxHeight().clip(pageShape).background(paperColor).testTag(TAG_RIGHT_PAGE)) {
                 SpreadPage(
                     vm, right, if (right != null) stateOf(right) else null, "right", ink, reading, outline, pages, ::stateOf, cloth,
+                    onTap = { workOn("right") },
                     onEditor = { editors["right"] = it },
                     onDelete = { confirmDelete = it },
                     leading = {},
@@ -760,6 +769,7 @@ private fun SpreadPage(
     pages: List<JournalPage>,
     stateOf: (JournalPage) -> EditorState,
     cloth: Color,
+    onTap: () -> Unit,
     onEditor: (DocEditor) -> Unit,
     onDelete: (JournalPage) -> Unit,
     leading: @Composable () -> Unit,
@@ -811,7 +821,22 @@ private fun SpreadPage(
             trailing()
         }
       }
-        Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+        val tapped by rememberUpdatedState(onTap)
+        Box(
+            Modifier.weight(1f).fillMaxWidth().imePadding()
+                // Seen on the way down, before the words or a photo take the tap. Scrolls and page
+                // turns aren't taps.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            if (!change.pressed) { tapped(); break }
+                        }
+                    }
+                },
+        ) {
             if (page != null && outline.any { it.page == page.id && it.kind == FrontPage.INDEX.name }) {
                 IndexPage(
                     outline, pages.associateBy { it.id }, { stateOf(it).title }, headerInk,
