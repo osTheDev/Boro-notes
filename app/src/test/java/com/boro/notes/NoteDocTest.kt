@@ -147,6 +147,18 @@ class NoteDocTest {
     }
 
     @Test
+    fun smallPhotosPairUp() {
+        fun small(id: String) = ImageBlock(id, "x.jpg", width = 0.4f)
+        val doc = NoteDoc(listOf(small("a"), small("b"), small("c"), photo, small("d"), TextBlock("t"), small("e"), TextBlock("end")))
+        assertEquals(
+            listOf(listOf("a", "b"), listOf("c"), listOf("photo"), listOf("d"), listOf("t"), listOf("e"), listOf("end")),
+            doc.rows().map { row -> row.map { it.id } },
+        )
+        // A second photo added from the empty line under the first goes right next to it.
+        assertEquals(listOf("a", "b", "t"), NoteDoc(listOf(small("a"), TextBlock("t"))).insertInText("t", 0, small("b")).blocks.map { it.id })
+    }
+
+    @Test
     fun oldPlainTextCanBeSplitToo() {
         val doc = NoteDoc(listOf(TextBlock("t", text = "a < b\n\nc"), photo))
         assertEquals(listOf("a < b", "photo", "_|c"), doc.step("photo", down = false).sketch())

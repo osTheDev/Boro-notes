@@ -6,11 +6,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.boro.notes.data.Note
@@ -27,6 +29,7 @@ import com.boro.notes.ui.TAG_NOTE_EDITOR
 import com.boro.notes.ui.TAG_NOTE_IMAGE
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -147,5 +150,41 @@ class MovePhotoTest {
         val page = (vm.drafts.value.values + listOfNotNull(vm.page.value)).last { it.title == "Moss" }
         val saved = NoteDoc.load(page.content, "")
         assertEquals(saved.encode(), 0, saved.indexOf("photo"))
+    }
+
+    @Test
+    fun smallPhotosLieSideBySideAndSwapByDragging() {
+        fun small(id: String) = ImageBlock(id, "missing.jpg", width = 0.4f)
+        val start = NoteDoc(listOf(small("a"), TextBlock("t", "<p>One</p>"), small("b"), TextBlock("end")))
+        val vm = NotesViewModel(FakeNoteRepository(listOf(Note(id = 1, title = "Moss", body = "x", content = start.encode()))), SavedStateHandle())
+        vm.open(1)
+        rule.setContent { NotesScreen(vm) }
+        rule.waitForIdle()
+        val photos = rule.onAllNodesWithTag(TAG_NOTE_IMAGE)
+        fun bounds(i: Int) = photos[i].getUnclippedBoundsInRoot()
+        fun drag(i: Int, move: Offset) {
+            photos[i].performTouchInput { down(center) }
+            rule.mainClock.advanceTimeBy(1_000)
+            photos[i].performTouchInput { repeat(10) { moveBy(move / 10f) } }
+            rule.waitForIdle()
+            photos[i].performTouchInput { up() }
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeBy(1_000)
+            rule.waitForIdle()
+        }
+        fun order() = NoteDoc.load(vm.editor.value!!.content, "").blocks.map { it.id }
+
+        // Onto the right half of the other photo: next to it.
+        assertTrue(bounds(1).top >= bounds(0).bottom)
+        val up = with(rule.density) { (bounds(0).top - bounds(1).top).toPx() }
+        drag(1, Offset(with(rule.density) { 40.dp.toPx() }, up))
+        assertEquals(listOf("a", "b"), order().take(2))
+        assertEquals(bounds(0).top, bounds(1).top)
+        assertTrue(bounds(1).left >= bounds(0).right)
+
+        // The right one dragged to the far left swaps them.
+        val across = with(rule.density) { (bounds(0).left - bounds(1).right).toPx() } / 2
+        drag(1, Offset(across * 1.4f, 0f))
+        assertEquals(listOf("b", "a"), order().take(2))
     }
 }
