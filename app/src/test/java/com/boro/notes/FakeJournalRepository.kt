@@ -1,10 +1,12 @@
 package com.boro.notes
 
+import com.boro.notes.data.BookOutline
 import com.boro.notes.data.Journal
 import com.boro.notes.data.JournalPage
 import com.boro.notes.data.JournalRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 class FakeJournalRepository : JournalRepository {
@@ -22,10 +24,13 @@ class FakeJournalRepository : JournalRepository {
         return id
     }
     override suspend fun updateJournal(journal: Journal) {
-        journals.value = journals.value.map { if (it.id == journal.id) journal.copy(updatedAt = ++clock) else it }
+        journals.value = journals.value.map { if (it.id == journal.id) journal.copy(updatedAt = ++clock, outline = it.outline) else it }
     }
-    override fun observePages(journalId: Long): Flow<List<JournalPage>> = pages.map { all ->
-        all.filter { it.journalId == journalId && it.deletedAt == null }.sortedWith(compareByDescending<JournalPage> { it.day }.thenByDescending { it.id })
+    override fun observePages(journalId: Long): Flow<List<JournalPage>> = combine(pages, journals) { all, books ->
+        BookOutline.ordered(books.find { it.id == journalId }?.outline, all.filter { it.journalId == journalId && it.deletedAt == null }).reversed()
+    }
+    override suspend fun setOutline(journalId: Long, outline: String) {
+        journals.value = journals.value.map { if (it.id == journalId) it.copy(outline = outline, updatedAt = ++clock) else it }
     }
     override suspend fun getPage(id: Long) = pages.value.find { it.id == id }
     override suspend fun createPage(journalId: Long, day: Long): Long {
@@ -38,9 +43,6 @@ class FakeJournalRepository : JournalRepository {
     }
     override suspend fun deletePage(id: Long) {
         pages.value = pages.value.filterNot { it.id == id }
-    }
-    override suspend fun setChapter(id: Long, chapter: String?) {
-        pages.value = pages.value.map { if (it.id == id) it.copy(chapter = chapter) else it }
     }
     override suspend fun trashJournal(id: Long) {
         val at = ++clock

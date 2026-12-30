@@ -8,7 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /** The schema version this build writes. Bump it with every Migration. */
-const val DB_VERSION = 9
+const val DB_VERSION = 10
 
 /** How many pre-upgrade copies of the database to keep in `filesDir/db-backups`. */
 const val DB_BACKUPS_KEPT = 5
@@ -128,6 +128,13 @@ abstract class NoteDatabase : RoomDatabase() {
             }
         }
 
+        /** Books keep an outline: page order, chapters, sub-headings and front pages. */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `journals` ADD COLUMN `outline` TEXT")
+            }
+        }
+
         /**
          * Opens the database. Never add fallbackToDestructiveMigration (or its OnDowngrade form):
          * people have real notes on their phone, and a wiped database can't be brought back.
@@ -139,7 +146,7 @@ abstract class NoteDatabase : RoomDatabase() {
             check(stored <= DB_VERSION) { "Database is version $stored, this build only knows $DB_VERSION" }
             if (stored in 1 until DB_VERSION) backup(context, name, stored)
             return Room.databaseBuilder(context, NoteDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
         }
 

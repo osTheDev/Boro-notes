@@ -5,9 +5,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.boro.notes.data.BookOutline
+import com.boro.notes.data.FrontPage
 import com.boro.notes.data.Journal
 import com.boro.notes.data.JournalPage
 import com.boro.notes.data.JournalRepository
+import com.boro.notes.data.OutlineEntry
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import com.boro.notes.notes.NoteDoc
 import com.boro.notes.notes.Paper
@@ -58,6 +62,14 @@ class JournalViewModel(
         .map { it.first }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** The open book's pages in reading order with its chapters and sub-headings between them. */
+    val outline: StateFlow<List<OutlineEntry>> = combine(journals, loaded) { books, (id, pages) ->
+        BookOutline.of(books.firstOrNull { it.id == id }?.outline, pages)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** The index page writes itself, so it's shown rather than edited. */
+    fun isIndex(pageId: Long): Boolean = outline.value.any { it.page == pageId && it.kind == FrontPage.INDEX.name }
+
     private val _bookView = MutableStateFlow(true)
     /**
      * Inner screen: the open book spread across the whole screen as two facing pages. On by
@@ -95,7 +107,7 @@ class JournalViewModel(
     /** Pages sent to the Trash: never dropped as blank, even before storage catches up. */
     private val trashed = mutableSetOf<Long>()
 
-    /** Pages in reading order: oldest first, like a book. */
+    /** Pages in reading order, first page first. */
     fun bookOrder(list: List<JournalPage> = pages.value): List<JournalPage> = list.reversed()
 
     /** The spread holding the last page (where a book opens), 0 for an empty book. */
@@ -172,10 +184,10 @@ class JournalViewModel(
     }
 
     /** A fresh page at the end of the book, dated today, on the journal's notebook paper. */
-    private suspend fun newBookPage(journal: Long): Long {
+    private suspend fun newBookPage(journal: Long, title: String = ""): Long {
         val day = today().toEpochDay()
         val id = repo.createPage(journal, day)
-        repo.savePage(id, "", "", newPageContent())
+        repo.savePage(id, title, "", newPageContent())
         days[id] = day
         return id
     }
@@ -222,32 +234,84 @@ class JournalViewModel(
         }
     }
 
-    /**
-     * The next fresh page at the end of the book, optionally starting a chapter there; the book turns
-     * to it. A blank page already waiting at the end is used rather than adding another.
-     */
-    fun addPage(chapter: String? = null) {
+    /** Changes the open book's outline, from what's stored right now. Call with [pageOps] held. */
+    private suspend fun changeOutline(journal: Long, change: (List<OutlineEntry>) -> List<OutlineEntry>) {
+        val stored = repo.getJournal(journal)?.outline
+        val before = BookOutline.of(stored, repo.observePages(journal).first())
+        val after = change(before)
+        if (after != before) repo.setOutline(journal, BookOutline.encode(BookOutline.keepHidden(stored, after, before)))
+    }
+
+    private fun editOutline(change: (List<OutlineEntry>) -> List<OutlineEntry>) {
         val journal = _openId.value ?: return
-        val name = chapter?.trim()?.takeIf { it.isNotEmpty() }
-        viewModelScope.launch {
-            val id = pageOps.withLock {
-                val order = bookOrder(repo.observePages(journal).first())
-                val waiting = order.takeLastWhile { it.id !in trashed && isBlank(stateOf(it)) }.firstOrNull()
-                val id = waiting?.id ?: newBookPage(journal)
-                if (name != null) repo.setChapter(id, name)
-                id
+        viewModelScope.launch { pageOps.withLock { changeOutline(journal, change) } }
+    }
+
+    /** Puts the book in the order of [keys] (see [OutlineEntry.key]), e.g. after a drag in the contents. */
+    fun arrange(keys: List<String>) = editOutline { BookOutline.arrange(it, keys) }
+
+    /** A new chapter (or sub-heading) at the end of the book, ready for pages to be moved into. */
+    fun addHeading(name: String, sub: Boolean) {
+        val title = name.trim().ifEmpty { return }
+        val blank = bookOrder().takeLastWhile { it.id !in trashed && isBlank(stateOf(it)) }.mapTo(HashSet()) { it.id }
+        editOutline { BookOutline.addHeading(it, title, sub, blank) }
+    }
+
+    /** Starts a chapter (or sub-heading) at a page. */
+    fun startHeading(pageId: Long, name: String, sub: Boolean) {
+        val title = name.trim().ifEmpty { return }
+        editOutline { BookOutline.startAt(it, pageId, title, sub) }
+    }
+
+    fun renameHeading(id: Int, name: String) {
+        val title = name.trim().ifEmpty { return }
+        editOutline { BookOutline.rename(it, id, title) }
+    }
+
+    /** Takes a heading out; its pages stay and join the chapter before. */
+    fun removeHeading(id: Int) = editOutline { BookOutline.remove(it, id) }
+
+    /**
+     * A fresh page at the end of the chapter or sub-heading [heading] (or of the book), then opens
+     * it. A blank page already waiting there is used rather than adding another. [single]: the page
+     * is shown on its own (cover screen) instead of on the two-page spread.
+     */
+    fun addPage(heading: Int? = null, single: Boolean = false) = addAndOpen(single) { journal ->
+        val stored = repo.observePages(journal).first()
+        val entries = BookOutline.of(repo.getJournal(journal)?.outline, stored)
+        val end = if (heading == null) entries.size else BookOutline.endOf(entries, heading)
+        val waiting = entries.take(end).takeLastWhile { e ->
+            val p = stored.firstOrNull { it.id == e.page }
+            p != null && p.id !in trashed && isBlank(stateOf(p))
+        }.firstOrNull()?.page
+        waiting ?: newBookPage(journal).also { id ->
+            if (end < entries.size) changeOutline(journal) { BookOutline.place(it, id, end) }
+        }
+    }
+
+    /** Opens the book's introduction, index, about or dedication page, making it at the front if there isn't one. */
+    fun addFront(kind: FrontPage, single: Boolean = false) = addAndOpen(single) { journal ->
+        val pages = repo.observePages(journal).first()
+        BookOutline.of(repo.getJournal(journal)?.outline, pages).firstOrNull { it.kind == kind.name }?.page
+            ?: newBookPage(journal, kind.title).also { id ->
+                changeOutline(journal) { BookOutline.place(it, id, BookOutline.frontEnd(it), kind) }
             }
+    }
+
+    private fun addAndOpen(single: Boolean, make: suspend (journal: Long) -> Long) {
+        val journal = _openId.value ?: return
+        viewModelScope.launch {
+            val id = pageOps.withLock { make(journal) }
             val all = repo.observePages(journal).first()
+            // Wait for the list on screen to catch up: turning looks for blank pages at its end.
+            val order = all.map { it.id }
+            withTimeoutOrNull(1_000) { pages.first { now -> now.map { it.id } == order } }
             if (_openId.value != journal) return@launch
+            if (single) { openPage(id); return@launch }
             val at = bookOrder(all).indexOfFirst { it.id == id }
             if (at >= 0) turnTo(at, all.size)
             ensureSpread()
         }
-    }
-
-    /** Starts a chapter at this page, renames it, or (blank) ends it so its pages join the chapter before. */
-    fun setChapter(pageId: Long, name: String?) = viewModelScope.launch {
-        repo.setChapter(pageId, name?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     fun trashSpreadPage(id: Long) {
@@ -400,7 +464,10 @@ class JournalViewModel(
         val journal = _openId.value ?: return
         val day = today().toEpochDay()
         viewModelScope.launch {
-            val existing = repo.observePages(journal).first().firstOrNull { it.day == day }
+            val stored = repo.observePages(journal).first()
+            // The introduction or index made today isn't today's page.
+            val front = BookOutline.of(repo.getJournal(journal)?.outline, stored).filter { it.kind != null }.mapTo(HashSet()) { it.page }
+            val existing = stored.firstOrNull { it.day == day && it.id !in front }
             if (existing != null) openPage(existing.id)
             else if (_page.value?.let { pageDay == day } != true) startPage(journal, day)
         }

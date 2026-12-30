@@ -6,6 +6,7 @@ import com.boro.notes.ui.TrashKind
 import com.boro.notes.ui.TrashViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -191,23 +192,110 @@ class JournalViewModelTest {
         assertFalse(vm.turnBack())
     }
 
-    @Test fun chaptersStartAtAPageAndCanBeRemoved() = runTest(dispatcher) {
+    /** A book with pages called [titles], written and saved. */
+    private fun kotlinx.coroutines.test.TestScope.bookOf(vararg titles: String) {
         vm.createJournal("Days", 0, 0)
         advanceUntilIdle()
-        vm.addPage()
-        advanceUntilIdle()
-        vm.spreadTitle(vm.bookOrder()[0], "Intro")
-        vm.addPage(chapter = " Spring ")
-        advanceUntilIdle()
-        val pages = vm.bookOrder()
-        assertEquals(listOf(null, "Spring"), pages.map { it.chapter })
-        vm.setChapter(pages[0].id, "Prologue")
-        advanceUntilIdle()
-        assertEquals("Prologue", vm.bookOrder()[0].chapter)
-        vm.setChapter(pages[1].id, "  ")
-        advanceUntilIdle()
-        assertNull(vm.bookOrder()[1].chapter)
+        titles.forEach { t ->
+            vm.addPage()
+            advanceUntilIdle()
+            val blank = vm.bookOrder().first { vm.stateOf(it).title.isBlank() }
+            vm.spreadTitle(blank, t)
+            advanceUntilIdle()
+        }
     }
+
+    private fun titles() = vm.bookOrder().map { vm.stateOf(it).title }.filter { it.isNotEmpty() }
+
+    /** The outline in words: "# chapter", "## sub-heading", page titles; blank pages left out. */
+    private fun shape(): List<String> {
+        val pages = vm.pages.value.associateBy { it.id }
+        return vm.outline.value.mapNotNull { e ->
+            e.chapter?.let { "# $it" } ?: e.sub?.let { "## $it" } ?: vm.stateOf(pages.getValue(e.page!!)).title.ifEmpty { null }
+        }
+    }
+
+    @Test fun chaptersStartAtAPageAndCanBeRenamedAndRemoved() = runTest(dispatcher) {
+        bookOf("Intro", "Moss", "Rain")
+        vm.startHeading(vm.bookOrder()[1].id, " Spring ", sub = false)
+        advanceUntilIdle()
+        vm.startHeading(vm.bookOrder()[2].id, "April", sub = true)
+        advanceUntilIdle()
+        assertEquals(listOf("Intro", "# Spring", "Moss", "## April", "Rain"), shape())
+        val spring = vm.outline.value.first { it.chapter != null }.id
+        vm.renameHeading(spring, "Summer")
+        vm.renameHeading(spring, "  ") // blank names are ignored
+        advanceUntilIdle()
+        assertEquals("# Summer", shape()[1])
+        vm.removeHeading(spring)
+        advanceUntilIdle()
+        assertEquals(listOf("Intro", "Moss", "## April", "Rain"), shape())
+    }
+
+    @Test fun pagesMoveIntoANewChapterAndNewPagesJoinIt() = runTest(dispatcher) {
+        bookOf("One", "Two", "Three")
+        vm.addHeading("Later", sub = false)
+        advanceUntilIdle()
+        assertEquals(listOf("One", "Two", "Three", "# Later"), shape())
+        // Drag "One" to the end, under the new chapter.
+        val keys = vm.outline.value.map { it.key }
+        vm.arrange(keys.drop(1) + keys.first())
+        advanceUntilIdle()
+        assertEquals(listOf("Two", "Three", "# Later", "One"), shape())
+        assertEquals(listOf("Two", "Three", "One"), titles())
+        assertEquals(listOf("Two", "Three", "One"), repo.observePagesNow().map { it.title }.filter { it.isNotEmpty() })
+    }
+
+    @Test fun aPageAddedToAChapterGoesAtItsEnd() = runTest(dispatcher) {
+        bookOf("One", "Two", "Three")
+        vm.startHeading(vm.bookOrder()[0].id, "First", sub = false)
+        advanceUntilIdle()
+        vm.startHeading(vm.bookOrder()[2].id, "Second", sub = false)
+        advanceUntilIdle()
+        vm.addPage(heading = vm.outline.value.first { it.chapter == "First" }.id)
+        advanceUntilIdle()
+        val fresh = vm.bookOrder()[2]
+        assertEquals("", vm.stateOf(fresh).title)
+        // The book turned to it, and it's still there to write on.
+        assertTrue(vm.spreadPages().any { it.id == fresh.id })
+        vm.spreadTitle(fresh, "Two and a half")
+        advanceUntilIdle()
+        assertEquals(listOf("# First", "One", "Two", "Two and a half", "# Second", "Three"), shape())
+    }
+
+    @Test fun frontPagesOpenTheBookOnce() = runTest(dispatcher) {
+        bookOf("One")
+        vm.addFront(com.boro.notes.data.FrontPage.INTRO)
+        advanceUntilIdle()
+        vm.addFront(com.boro.notes.data.FrontPage.INDEX)
+        advanceUntilIdle()
+        vm.addFront(com.boro.notes.data.FrontPage.INTRO)
+        advanceUntilIdle()
+        assertEquals(listOf("Introduction", "Index", "One"), titles())
+        assertEquals(0, vm.spreadStart())
+        assertTrue(vm.isIndex(vm.bookOrder()[1].id))
+        // Made today, but not today's page.
+        vm.newPageToday()
+        advanceUntilIdle()
+        assertEquals("One", vm.page.value!!.title)
+    }
+
+    @Test fun aRestoredPageGoesBackToItsPlace() = runTest(dispatcher) {
+        bookOf("One", "Two", "Three")
+        vm.arrange(vm.outline.value.map { it.key }.reversed())
+        advanceUntilIdle()
+        assertEquals(listOf("Three", "Two", "One"), titles())
+        val two = vm.bookOrder().first { it.title == "Two" }.id
+        vm.trashSpreadPage(two)
+        advanceUntilIdle()
+        vm.addHeading("End", sub = false)
+        advanceUntilIdle()
+        repo.restorePage(two)
+        advanceUntilIdle()
+        assertEquals(listOf("Three", "Two", "One", "# End"), shape())
+    }
+
+    private suspend fun FakeJournalRepository.observePagesNow() = observePages(vm.openId.value!!).first().reversed()
 
     @Test fun pagesOnDefaultPaperShowAsNotebookPaper() {
         val plain = com.boro.notes.notes.NoteDoc.fromPlain("hello").encode()
