@@ -384,7 +384,7 @@ private fun DrawScope.drawSwatchExtras(path: Path, r: androidx.compose.ui.geomet
  * hex box for an exact colour.
  */
 @Composable
-internal fun HexColourPicker(selected: Long?, tagPrefix: String, onPick: (Long) -> Unit) {
+internal fun HexColourPicker(selected: Long?, tagPrefix: String, onSquare: () -> Unit = {}, onPick: (Long) -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         com.boro.notes.studio.SWATCHES.chunked(com.boro.notes.studio.SWATCH_COLUMNS).forEachIndexed { row, colours ->
@@ -394,7 +394,7 @@ internal fun HexColourPicker(selected: Long?, tagPrefix: String, onPick: (Long) 
                     Box(
                         Modifier.weight(1f).height(26.dp).clip(RoundedCornerShape(6.dp)).background(Color(c))
                             .border(if (on) 3.dp else 0.5.dp, if (on) cs.primary else cs.outline.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                            .clickable { onPick(c) }.testTag("$tagPrefix-${row * com.boro.notes.studio.SWATCH_COLUMNS + i}"),
+                            .clickable { onPick(c); onSquare() }.testTag("$tagPrefix-${row * com.boro.notes.studio.SWATCH_COLUMNS + i}"),
                     )
                 }
             }

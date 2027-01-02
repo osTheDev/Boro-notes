@@ -25,6 +25,8 @@ data class Mark(
     val style: MarkStyle = MarkStyle.STITCH,
     /** Also drawn on the other leg (marks on a piece follow the piece's own mirror instead). */
     val mirror: Boolean = false,
+    /** A section line: it cuts the panel or piece it crosses in two (see Sections.kt). */
+    val split: Boolean = false,
 ) {
     fun pts(): List<Pt> = points.chunked(2).mapNotNull { if (it.size == 2) Pt(it[0], it[1]) else null }
     val isPoint get() = points.size <= 2
@@ -163,20 +165,24 @@ object Marks {
         return (0 until pts.size - 1).minOfOrNull { nearestOnSegment(at, pts[it], pts[it + 1]).dist(at) } ?: Float.MAX_VALUE
     }
 
-    /** Takes away the mark nearest [at] (within [tol]): pieces' marks first, top layer first. */
-    fun removeNear(g: Garment, side: GarmentSide, at: Pt, tol: Float): Garment {
+    /** Takes away the mark or section line nearest [at] (within [tol]). */
+    fun removeNear(g: Garment, side: GarmentSide, at: Pt, tol: Float): Garment =
+        removeMark(g, side, at, tol).let { if (it == g) Sections.removeNear(g, side, at, tol) else it }
+
+    /** Pieces' marks first, top layer first; section lines are left to [Sections]. */
+    private fun removeMark(g: Garment, side: GarmentSide, at: Pt, tol: Float): Garment {
         val art = g.art(side)
         for (p in art.pieces.asReversed()) {
             if (p.hidden || p.locked) continue
-            val i = p.marks.indices.filter { k -> val m = p.marks[k]; distance(m, at) <= tol || (p.mirror && distance(mirrored(m), at) <= tol) }
+            val i = p.marks.indices.filter { k -> val m = p.marks[k]; !m.split && (distance(m, at) <= tol || (p.mirror && distance(mirrored(m), at) <= tol)) }
                 .minByOrNull { k -> minOf(distance(p.marks[k], at), distance(mirrored(p.marks[k]), at)) }
             if (i != null) return Pieces.update(g, side, p.id) { it.copy(marks = it.marks.filterIndexed { k, _ -> k != i }) }
         }
-        val i = art.marks.indices.filter { k -> val m = art.marks[k]; distance(m, at) <= tol || (m.mirror && distance(mirrored(m), at) <= tol) }
+        val i = art.marks.indices.filter { k -> val m = art.marks[k]; !m.split && (distance(m, at) <= tol || (m.mirror && distance(mirrored(m), at) <= tol)) }
             .minByOrNull { k -> minOf(distance(art.marks[k], at), distance(mirrored(art.marks[k]), at)) } ?: return g
         return g.withArt(side, art.copy(marks = art.marks.filterIndexed { k, _ -> k != i }))
     }
 
-    /** Takes every mark off the base of this side (pieces keep theirs). */
-    fun clearBase(g: Garment, side: GarmentSide): Garment = g.withArt(side, g.art(side).copy(marks = emptyList()))
+    /** Takes every mark off the base of this side (pieces keep theirs, and so do sections). */
+    fun clearBase(g: Garment, side: GarmentSide): Garment = g.art(side).let { a -> g.withArt(side, a.copy(marks = a.marks.filter { it.split })) }
 }

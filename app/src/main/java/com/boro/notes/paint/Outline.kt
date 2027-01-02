@@ -7,6 +7,7 @@ import com.boro.notes.garment.LineKind
 import com.boro.notes.garment.MarkStyle
 import com.boro.notes.garment.Marks
 import com.boro.notes.garment.Pieces
+import com.boro.notes.garment.Sections
 import com.boro.notes.sketch.Pt
 import kotlinx.serialization.Serializable
 import kotlin.math.PI
@@ -96,7 +97,7 @@ object GarmentOutline {
             val rr = max(r, 2.5f / scale)
             return line((0 until 16).map { i -> val a = 2 * PI * i / 16; Pt(x + rr * cos(a).toFloat(), y + rr * sin(a).toFloat()) }, OutlineKind.DETAIL, closed = true)
         }
-        fun marks(marks: List<com.boro.notes.garment.Mark>) = marks.mapNotNull { m ->
+        fun marks(marks: List<com.boro.notes.garment.Mark>) = marks.filterNot { it.split }.mapNotNull { m ->
             val pts = m.pts()
             when {
                 pts.isEmpty() -> null
@@ -107,10 +108,12 @@ object GarmentOutline {
         val out = ArrayList<OutlineLine>()
         base.filter { it.kind == LineKind.STITCH }.forEach { out += line(it.pts, OutlineKind.DETAIL, it.closed, dashed = true) }
         base.filter { it.kind == LineKind.SEAM }.forEach { out += line(it.pts, OutlineKind.SEAM, it.closed) }
+        Sections.lines(d, art).forEach { out += line(it, OutlineKind.SEAM) }
         d.dots.forEach { out += dot(it.at.x, it.at.y, it.r) }
         out += marks(Marks.all(art.marks))
         pieces.forEach { p ->
             Pieces.outlines(p).forEach { out += line(it, OutlineKind.SEAM, closed = true, covers = true) }
+            Sections.lines(p).forEach { l -> out += line(l, OutlineKind.SEAM); if (p.mirror) out += line(l.map { Pt(-it.x, it.y) }, OutlineKind.SEAM) }
             Pieces.hardware(p).forEach { out += dot(it.x, it.y, 0.17f) }
             out += marks(Marks.of(p))
         }
