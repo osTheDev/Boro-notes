@@ -360,6 +360,56 @@ object Sections {
         return next.withArt(side, next.art(side).copy(fills = art.fills.filter { f -> keep.any { it === f } }))
     }
 
+    // ---- Colouring ----
+
+    /** A fabric to start filling with that shows on [g]: an index into FABRICS. */
+    fun contrast(g: Garment): Int {
+        val own = g.cloth?.base ?: return 0
+        fun light(c: Long) = 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)
+        // Duck brown, unless that's close to the garment; then ecru or indigo.
+        return listOf(4, 3, 0).firstOrNull { abs(light(com.boro.notes.studio.FABRICS[it].base) - light(own)) > 45f } ?: 0
+    }
+
+    /** The cloth you see at [at]: the piece or section there, else the base panel's, else the garment's own. */
+    fun clothAt(g: Garment, side: GarmentSide, at: Pt): com.boro.notes.studio.Fabric? {
+        val p = g.art(side).pieces.lastOrNull { p -> !p.hidden && Pieces.outlines(p).any { Pad.contains(it, at) } }
+        if (p != null) return filled(p).lastOrNull { Pad.contains(it.first, at) }?.second ?: p.cloth ?: g.cloth
+        val spot = Garments.spot(g, side, at) ?: return g.cloth
+        return Garments.filled(g, side).lastOrNull { Pad.contains(it.first, spot) }?.second ?: g.cloth
+    }
+
+    /** A line closer than this to an edge (on average) is topstitching, not a divider. */
+    private const val MIN_WIDE = 1f
+
+    /**
+     * Before filling at [at]: stitch, solid and zip lines drawn with Marks that run right across the
+     * panel or piece there become section lines too, so the colour stops at them.
+     */
+    fun cutAtMarks(g: Garment, side: GarmentSide, at: Pt): Garment {
+        val art = g.art(side)
+        fun divides(m: Mark) = !m.split && m.style != MarkStyle.DOTS && m.pts().size >= 2
+        fun crosses(area: List<Pt>, line: List<Pt>): Boolean {
+            val parts = cut(area, listOf(line))
+            val len = line.zipWithNext().sumOf { (a, b) -> a.dist(b).toDouble() }.toFloat()
+            return parts.size > 1 && parts.all { area(it) / max(0.1f, len) >= MIN_WIDE }
+        }
+        val p = art.pieces.lastOrNull { p -> !p.hidden && Pieces.outlines(p).any { Pad.contains(it, at) } }
+        if (p != null) {
+            val spot = if (p.mirror && !Pad.contains(p.pts(), at)) Pt(-at.x, at.y) else at
+            val next = p.marks.filter(::divides).fold(p) { acc, m ->
+                val part = of(acc).firstOrNull { Pad.contains(it, spot) } ?: return@fold acc
+                if (crosses(part, m.pts())) carry(acc, acc.copy(marks = acc.marks + m.copy(style = MarkStyle.LINE, mirror = false, split = true))) else acc
+            }
+            return if (next == p) g else Pieces.update(g, side, p.id) { next }
+        }
+        val bare = g.withArt(side, art.copy(pieces = emptyList()))
+        val next = art.marks.filter(::divides).fold(bare) { acc, m ->
+            val panel = Garments.spot(acc, side, at)?.let { Garments.panel(acc, side, it) } ?: return@fold acc
+            if (Marks.all(listOf(m)).any { crosses(panel, it.pts()) }) add(acc, side, m.pts(), m.mirror) ?: acc else acc
+        }
+        return if (next == bare) g else next.withArt(side, next.art(side).copy(pieces = art.pieces))
+    }
+
     // ---- A yoke in one tap ----
 
     /** A level line across the top of a top, armhole to armhole; null where there's nothing to cut. */

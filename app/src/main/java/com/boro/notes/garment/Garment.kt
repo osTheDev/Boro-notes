@@ -673,17 +673,37 @@ object Garments {
         g.art(side).fills.mapNotNull { s -> s.cloth?.let { c -> panel(g, side, Pt(s.x, s.y))?.let { it to c } } }
             .sortedByDescending { Sections.area(it.first) }
 
+    /** [at], or the nearest spot inside a panel when it's right on a line; null off the garment. */
+    fun spot(g: Garment, side: GarmentSide, at: Pt): Pt? {
+        if (panel(g, side, at) != null) return at
+        for (r in listOf(0.25f, 0.45f)) for (k in 0 until 8) {
+            val a = k * kotlin.math.PI.toFloat() / 4
+            val p = Pt(at.x + r * kotlin.math.cos(a), at.y + r * kotlin.math.sin(a))
+            if (panel(g, side, p) != null) return p
+        }
+        return null
+    }
+
+    /** Fills the panel across the centre from [at] too, unless it's the same one or there's none. */
+    fun fillMirrored(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null, swatch: com.boro.notes.studio.Swatch? = null): Garment {
+        val here = spot(g, side, at) ?: return g
+        val there = spot(g, side, Pt(-here.x, here.y)) ?: return g
+        if (panel(g, side, here)?.let { Pad.contains(it, there) } == true) return g
+        return fill(g, side, there, fabric, colour, weave, swatch)
+    }
+
     /** Fills the base panel at [at] with [fabric], or changes a filled one's fabric. */
-    fun fill(g: Garment, side: GarmentSide, at: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null, swatch: com.boro.notes.studio.Swatch? = null): Garment {
+    fun fill(g: Garment, side: GarmentSide, tap: Pt, fabric: Int, colour: Long? = null, weave: com.boro.notes.studio.Weave? = null, swatch: com.boro.notes.studio.Swatch? = null): Garment {
         val art = g.art(side)
+        val at = spot(g, side, tap) ?: return g
         val existing = fillAt(g, side, at)
         if (existing >= 0) return g.withArt(side, art.copy(fills = art.fills.mapIndexed { i, s -> if (i == existing) s.copy(fabric = fabric, colour = colour, weave = weave, swatch = swatch) else s }))
-        if (panel(g, side, at) == null) return g
         return g.withArt(side, art.copy(fills = art.fills + FillSeed(at.x, at.y, fabric, colour, weave, swatch)))
     }
 
     /** Takes away the base fill under [at]. */
-    fun unfill(g: Garment, side: GarmentSide, at: Pt): Garment {
+    fun unfill(g: Garment, side: GarmentSide, tap: Pt): Garment {
+        val at = spot(g, side, tap) ?: return g
         val art = g.art(side)
         val i = fillAt(g, side, at)
         return if (i < 0) g else g.withArt(side, art.copy(fills = art.fills.filterIndexed { j, _ -> j != i }))

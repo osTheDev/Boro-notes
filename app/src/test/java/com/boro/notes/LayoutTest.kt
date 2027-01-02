@@ -390,6 +390,31 @@ class CoverDesignsLayoutTest {
         rule.onNodeWithTag("section-yoke").performClick()
         rule.waitForIdle()
         assertTrue(marks().single().split)
+        // Straight after adding it, one tap colours both halves, in a colour that shows.
+        val d = com.boro.notes.garment.Garments.draw(designsVm.garment.value!!.garment, com.boro.notes.garment.GarmentSide.FRONT)
+        fun tap(x: Float, y: Float) = rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).performTouchInput {
+            val s = minOf(width / d.bounds.width, height / d.bounds.height) * 0.94f
+            click(Offset(width / 2f + (x - (d.bounds.minX + d.bounds.maxX) / 2) * s, height / 2f + (y - (d.bounds.minY + d.bounds.maxY) / 2) * s))
+        }
+        fun fills() = designsVm.garment.value!!.garment.front.fills
+        val yokeY = com.boro.notes.garment.Tops.yokeY(d.dims) - 1f
+        tap(7f, yokeY)
+        rule.waitForIdle()
+        assertEquals(2, fills().size)
+        assertTrue(fills().all { it.fabric != designsVm.garment.value!!.garment.fabric })
+        // Picking another fabric puts the menu away, so the next tap on the jacket counts.
+        rule.onNodeWithTag("garment-fill").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("fabric-7").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("garment-fill-popup").assertDoesNotExist()
+        tap(-7f, yokeY)
+        rule.waitForIdle()
+        assertEquals(listOf(7, 7), fills().map { it.fabric })
+        rule.onNodeWithTag("garment-sections").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("section-line-0").performClick()
+        rule.waitForIdle()
         // A second line, dragged across the body.
         rule.onNodeWithTag(com.boro.notes.ui.TAG_GARMENT_CANVAS).performTouchInput { swipe(center + Offset(-50f, 20f), center + Offset(50f, 20f), 300) }
         rule.waitForIdle()

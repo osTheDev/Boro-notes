@@ -490,7 +490,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     var sectionCurve by rememberSaveable { mutableStateOf(false) }
     var sectionBoth by rememberSaveable { mutableStateOf(true) }
     var sectionErase by rememberSaveable { mutableStateOf(false) }
-    var fabric by rememberSaveable { mutableStateOf(0) }
+    // Starts on a colour that shows on this garment: its own would seem to do nothing.
+    var fabric by rememberSaveable { mutableStateOf(Sections.contrast(g)) }
+    var fillBoth by rememberSaveable { mutableStateOf(false) }
     // Your own colour for fills (null = the fabric's), and the texture they're drawn with.
     var fillColour by rememberSaveable { mutableStateOf<Long?>(null) }
     var fillWeave by rememberSaveable { mutableStateOf(com.boro.notes.studio.Weave.TWILL) }
@@ -534,6 +536,28 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
     fun updatePiece(record: Boolean = true, change: (Piece) -> Piece) {
         val id = selectedId ?: return
         vm.changeGarment(record) { Pieces.update(it, side, id, change) }
+    }
+
+    // A tap with Fill (or with Sections): the piece, panel or section under the finger takes the fabric.
+    fun fillAt(at: Pt) {
+        val now = vm.garment.value?.garment ?: return
+        // Any piece you tap takes the fabric (the top one under your finger), not only the picked one.
+        val hit = now.art(side).pieces.lastOrNull { p -> !p.hidden && Pieces.outlines(p).any { com.boro.notes.studio.Pad.contains(it, at) } }
+        if (hit != null && hit.locked) { chip = "${hit.name} is locked"; return }
+        if (hit == null && Garments.spot(now, side, at) == null) { chip = "Tap inside the garment to colour it"; return }
+        if (hit == null && clearFill) { vm.changeGarment { Garments.unfill(it, side, at) }; return }
+        // A rolled fabric goes into your swatch book the first time it's used.
+        val sw = if (clearFill) null else fillSwatch?.let { if (it.id.isEmpty()) vm.keepSwatch(it).also { k -> setFillSwatch(k) } else it }
+        val seed = if (clearFill) null else com.boro.notes.garment.FillSeed(at.x, at.y, fabric, fillColour, fillWeave, sw)
+        if (hit != null) selectedId = hit.id
+        // A line drawn across with Marks divides what it crosses, like one drawn with Sections.
+        val cut = if (seed == null) now else Sections.cutAtMarks(now, side, at)
+        val next = if (hit != null) Pieces.update(cut, side, hit.id) { x ->
+            // Only the section under your finger, when the piece has sections.
+            Sections.fill(x, at, seed) ?: if (seed == null) x.copy(fabric = null, colour = null, weave = null, swatch = null) else x.copy(fabric = fabric, colour = fillColour, weave = fillWeave, swatch = sw)
+        } else Garments.fill(cut, side, at, fabric, fillColour, fillWeave, sw).let { if (fillBoth) Garments.fillMirrored(it, side, at, fabric, fillColour, fillWeave, sw) else it }
+        if (seed != null && Sections.clothAt(now, side, at) == seed.cloth && (next == now || Sections.clothAt(next, side, at) == seed.cloth) && cut == now) chip = "It's ${seed.cloth?.name ?: "that colour"} already · pick another colour in Fill"
+        vm.changeGarment { next }
     }
 
     Surface(Modifier.fillMaxSize().testTag(TAG_GARMENT_EDITOR), color = cs.surface) {
@@ -705,6 +729,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                 if (vertex != null || dragsPiece || sideHandle != null) vm.garmentCheckpoint()
                                 var multi = false
                                 var moved = false
+                                // How far and how long the finger went: a wobbly tap still fills.
+                                var reach = 0f
+                                var lasted = 0L
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressed = event.changes.filter { it.pressed }
@@ -721,7 +748,9 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                         continue
                                     }
                                     val ch = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                                    reach = maxOf(reach, (ch.position - down.position).getDistance())
+                                    lasted = ch.uptimeMillis - down.uptimeMillis
+                                    if (reach > viewConfiguration.touchSlop) moved = true
                                     ch.consume()
                                     if (multi || !moved) continue
                                     val at = inches(ch.position)
@@ -773,13 +802,14 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                     val line = if (raw.size == 2) raw else Garments.smooth(com.boro.notes.sketch.Geometry.rdp(raw, 0.3f), 6)
                                     val next = Sections.add(current, side, line, sectionBoth, currentSelected?.id)
                                     if (next == null) chip = "Draw it across a panel or piece"
-                                    else { vm.changeGarment { next }; chip = "Cut in two · Fill colours each section" }
+                                    else { vm.changeGarment { next }; chip = "Cut in two · tap a section to colour it" }
                                 } else if (drawsLine && moved && !multi && live.size == 2 && live[0].dist(live[1]) > 0.15f) {
                                     val m = Mark(Pieces.flat(live.toList()), markStyle, markMirror)
                                     vm.changeGarment { Marks.add(it, side, m) }
                                 }
                                 live.clear()
-                                if (multi || moved) return@awaitEachGesture
+                                val wobble = tool == GTool.FILL && !multi && reach < touch * 0.8f && lasted < 300
+                                if (multi || (moved && !wobble)) return@awaitEachGesture
                                 // A tap.
                                 when (tool) {
                                     GTool.MOVE -> selectedId = Pieces.pieceAt(current.art(side), start)?.id
@@ -794,29 +824,10 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                                         else -> chip = "Drag to draw a line · its ends snap to edges and corners"
                                     }
                                     GTool.SECTION -> if (sectionErase) vm.changeGarment { Sections.removeNear(it, side, start, tol) }
-                                    else chip = "Drag across a panel or piece to cut it in two"
+                                    else fillAt(start)
                                     GTool.HARDWARE -> if (piece != null) updatePiece { Pieces.toggleHardware(it, start, hardwareKind, tol * 1.5f) }
                                     else selectedId = Pieces.pieceAt(current.art(side), start)?.id
-                                    GTool.FILL -> {
-                                        // Any piece you tap takes the fabric (the top one under your finger), not only the picked one.
-                                        val hit = current.art(side).pieces.lastOrNull { p -> !p.hidden && Pieces.outlines(p).any { com.boro.notes.studio.Pad.contains(it, start) } }
-                                        when {
-                                            hit != null && hit.locked -> chip = "${hit.name} is locked"
-                                            hit != null -> {
-                                                selectedId = hit.id
-                                                // A rolled fabric goes into your swatch book the first time it's used.
-                                                val sw = fillSwatch?.let { if (it.id.isEmpty()) vm.keepSwatch(it).also { k -> setFillSwatch(k) } else it }
-                                                val seed = if (clearFill) null else com.boro.notes.garment.FillSeed(start.x, start.y, fabric, fillColour, fillWeave, sw)
-                                                // Only the section under your finger, when the piece has sections.
-                                                vm.changeGarment { Pieces.update(it, side, hit.id) { x -> Sections.fill(x, start, seed) ?: if (clearFill) x.copy(fabric = null, colour = null, weave = null, swatch = null) else x.copy(fabric = fabric, colour = fillColour, weave = fillWeave, swatch = sw) } }
-                                            }
-                                            clearFill -> vm.changeGarment { Garments.unfill(it, side, start) }
-                                            else -> {
-                                                val sw = fillSwatch?.let { if (it.id.isEmpty()) vm.keepSwatch(it).also { k -> setFillSwatch(k) } else it }
-                                                vm.changeGarment { Garments.fill(it, side, start, fabric, fillColour, fillWeave, sw) }
-                                            }
-                                        }
-                                    }
+                                    GTool.FILL -> fillAt(start)
                                 }
                             }
                         }
@@ -856,7 +867,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     tool == GTool.HARDWARE && !Pieces.takesHardware(selected!!) -> "Round panels don't take hardware"
                     tool == GTool.HARDWARE -> "Tap a corner or edge to add ${hardwareKind.label.lowercase()} · tap it again to remove"
                     tool == GTool.SECTION && sectionErase -> "Tap a section line to take it away"
-                    tool == GTool.SECTION -> "Drag across a panel or piece to cut it in two"
+                    tool == GTool.SECTION -> "Drag across a panel or piece to cut it in two · tap a section to colour it"
                     tool == GTool.FILL && clearFill -> "Tap a piece to give it the garment's fabric again, or a panel to clear it"
                     tool == GTool.FILL -> "Tap any piece, panel or section to fill it"
                     else -> null
@@ -1004,8 +1015,12 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                             ActionRow(Icons.Filled.Add, "Yoke across the top", "section-yoke") {
                                 close()
                                 val next = Sections.addYoke(g, side)
-                                if (next == null) chip = "There's a yoke there already"
-                                else { vm.changeGarment { next }; chip = "Yoke added · Fill colours it" }
+                                if (next != null) vm.changeGarment { next }
+                                // Straight on to colouring it, both halves of a front at once.
+                                tool = GTool.FILL
+                                clearFill = false
+                                fillBoth = true
+                                chip = if (next == null) "There's a yoke already · tap it to colour it" else "Yoke added · tap it to colour it"
                             }
                         }
                         PopupSection(if (g.kind.top) "Or drag your own line" else "Drag a line across") {
@@ -1015,7 +1030,7 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         ToggleRow("Rub out", "Tap a section line to take it away", sectionErase, "section-erase") { sectionErase = it; if (it) close() }
                         ActionRow(Icons.Filled.Delete, "Clear sections on the ${side.label.lowercase()}", "section-clear", enabled = Sections.any(art)) { close(); vm.changeGarment { Sections.clear(it, side) } }
                         Text(
-                            "A line cuts what it crosses in two, right to the edges. Then Fill gives each section its own colour or fabric.",
+                            "A line cuts what it crosses in two, right to the edges. Then tap a section to colour it; pick the colour in Fill.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
@@ -1023,15 +1038,15 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                     ToolPopup(
                         Icons.Filled.FormatColorFill, "Fabric fill", "garment-fill", selected = tool == GTool.FILL,
                         accent = Color(fillCloth.base), onSelect = { tool = GTool.FILL },
-                    ) { _ ->
+                    ) { close ->
                         PopupSection("Fabric · then tap a piece or panel") {
-                            FabricDots(if (fillColour == null && fillSwatch == null) fabric else -1) { fabric = it; fillColour = null; setFillSwatch(null); clearFill = false }
+                            FabricDots(if (fillColour == null && fillSwatch == null) fabric else -1) { fabric = it; fillColour = null; setFillSwatch(null); clearFill = false; close() }
                         }
                         // Patterned cloth from the fabric mill: your kept swatches, a random roll, or the mill itself.
                         SwatchStrip(
                             if (swatchBook.isEmpty()) "Swatch book · roll one or keep some in the mill" else "Swatch book",
                             swatchBook, fillSwatch?.id?.ifEmpty { null }, cs.onSurfaceVariant, "fill-swatch",
-                        ) { setFillSwatch(it); clearFill = false }
+                        ) { setFillSwatch(it); clearFill = false; close() }
                         if (fillSwatch != null && fillSwatch.id.isEmpty()) {
                             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 SwatchSquare(fillSwatch, true, size = 32.dp)
@@ -1041,9 +1056,10 @@ fun GarmentEditor(draft: GarmentDraft, vm: DesignsViewModel) {
                         ActionRow(Icons.Filled.Casino, "Roll a random fabric", "fill-roll") { setFillSwatch(vm.rollFill()); clearFill = false }
                         ActionRow(Icons.Filled.Texture, "Open the fabric mill", "fill-mill") { vm.openMill() }
                         PopupSection("Or your own colour") {}
-                        HexColourPicker(fillColour, "fill-colour") { fillColour = it; setFillSwatch(null); clearFill = false }
+                        HexColourPicker(fillColour, "fill-colour", onSquare = close) { fillColour = it; setFillSwatch(null); clearFill = false }
                         PopupSection("Texture") {}
                         WeaveDots(fillSwatch?.weave ?: fillWeave, fillCloth.base) { wv -> if (fillSwatch != null) setFillSwatch(fillSwatch.copy(weave = wv)) else fillWeave = wv; clearFill = false }
+                        ToggleRow("Both sides", "Also colour the same panel on the other side", fillBoth, "garment-fill-both") { fillBoth = it }
                         ToggleRow("Remove fill", "Pieces go back to the garment's fabric", clearFill, "garment-clear-fill") { clearFill = it }
                     }
                 }

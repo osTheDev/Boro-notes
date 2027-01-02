@@ -183,6 +183,56 @@ class SectionsTest {
     }
 
     @Test
+    fun fillStartsOnAColourThatShows() {
+        for (i in com.boro.notes.studio.FABRICS.indices) {
+            val g = Garments.create(GarmentKind.DETROIT, Fit.BASIC, null, fabric = i)
+            assertTrue(Sections.contrast(g) != i)
+        }
+    }
+
+    @Test
+    fun aTapRightOnALineStillFillsAndBothSidesGoTogether() {
+        val g = Sections.addYoke(top(GarmentKind.DETROIT), front)!!
+        val line = Sections.lines(Garments.draw(g, front), g.front).single()
+        val y = line.first().y
+        assertEquals(1, Garments.fill(g, front, Pt(6f, y), 4).front.fills.size)
+        assertEquals(g, Garments.fill(g, front, Pt(0f, -20f), 4))
+        val both = Garments.fillMirrored(Garments.fill(g, front, Pt(6f, y - 1f), 4), front, Pt(6f, y - 1f), 4)
+        assertEquals(4, fabricAt(both, front, Pt(-6f, y - 1f)))
+        assertEquals(4, fabricAt(both, front, Pt(6f, y - 1f)))
+        assertNull(fabricAt(both, front, Pt(6f, y + 1f)))
+        // A back yoke is one panel: nothing more to fill.
+        val b = Garments.fill(Sections.addYoke(top(GarmentKind.DETROIT), back)!!, back, Pt(6f, y - 1f), 4)
+        assertEquals(b, Garments.fillMirrored(b, back, Pt(6f, y - 1f), 4))
+    }
+
+    @Test
+    fun fillStopsAtALineDrawnWithMarksButNotAtTopstitching() {
+        val g = top(GarmentKind.HOODIE)
+        val arm = Sections.lines(Garments.draw(g, back), Sections.add(g, back, listOf(Pt(-5f, 6f), Pt(5f, 6f)))!!.back).single()
+        fun mark(vararg p: Pt) = com.boro.notes.garment.Mark(Pieces.flat(p.toList()))
+        val marked = Marks.add(g, back, mark(arm.first(), arm.last()))
+        val cut = Sections.cutAtMarks(marked, back, Pt(4f, 4f))
+        val f = Garments.fill(cut, back, Pt(4f, 4f), 3)
+        assertEquals(3, fabricAt(f, back, Pt(-4f, 4f)))
+        assertNull(fabricAt(f, back, Pt(4f, 9f)))
+        // The stitching itself is still there, and it isn't cut twice.
+        assertTrue(f.back.marks.any { !it.split })
+        assertEquals(f, Sections.cutAtMarks(f, back, Pt(4f, 4f)))
+        // Stopping short of the edges it's decoration.
+        val short = Marks.add(g, back, mark(Pt(-3f, 6f), Pt(3f, 6f)))
+        assertEquals(short, Sections.cutAtMarks(short, back, Pt(4f, 4f)))
+        // On a pocket: a line across divides it, a row close to the edge doesn't.
+        val (withPocket, id) = Pieces.add(g, back, PieceKind.PATCH)
+        val b = Pieces.bounds(withPocket.back.pieces.single())
+        val at = Pt(b.centre.x, b.maxY - 0.5f)
+        val near = Marks.add(withPocket, back, mark(Pt(b.minX, b.minY + 0.5f), Pt(b.maxX, b.minY + 0.5f)))
+        assertEquals(near, Sections.cutAtMarks(near, back, at))
+        val across = Marks.add(withPocket, back, mark(Pt(b.minX, b.centre.y), Pt(b.maxX, b.centre.y)))
+        assertEquals(2, Sections.of(Sections.cutAtMarks(across, back, at).back.pieces.first { it.id == id }).size)
+    }
+
+    @Test
     fun olderDesignsStillRead() {
         val g = top(GarmentKind.DETROIT)
         val (p, _) = Pieces.add(g, front, PieceKind.PATCH)
